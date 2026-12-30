@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#B93224" id="metaThemeColor">
+  <meta name="description" content="Leitor de PDF rápido, 100% offline, gratuito e sem propaganda. Instale na Tela de Início do iPhone ou Android.">
+
+  <!-- iOS Web App / Tela de Início -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="PDF Free">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+
+  <title>PDF Free — Leitor de PDF Offline</title>
+</head>
+<body>
+  <!-- Hidden native file input -->
+  <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+
+  <!-- HOME VIEW -->
+  <div id="homeView" class="view home-view">
+    <header class="home-header">
+      <div class="brand">
+        <img src="/icons/icon.svg" alt="" width="34" height="34" class="brand-icon">
+        <div>
+          <h1 class="brand-title">PDF Free</h1>
+          <p class="brand-sub">Offline · Sem anúncios · Privado</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="homeThemeBtn" class="icon-btn" type="button" aria-label="Alternar modo noturno" title="Modo noturno">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+        </button>
+        <button id="aboutBtn" class="icon-btn" type="button" aria-label="Sobre e Privacidade" title="Sobre e Privacidade">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 16v-4"/>
+            <path d="M12 8h.01"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="home-main">
+      <!-- Primary pick area -->
+      <section id="dropZone" class="hero-card" aria-label="Abrir documento PDF">
+        <div class="hero-copy">
+          <h2 class="hero-title">Abra um PDF agora</h2>
+          <p class="hero-desc">O arquivo fica só no seu aparelho e funciona mesmo sem internet.</p>
+        </div>
+        <button id="pickBtn" class="primary-btn" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 2v6h6"/>
+            <path d="M12 18v-6"/>
+            <path d="M9 15l3-3 3 3"/>
+          </svg>
+          <span>Escolher PDF</span>
+        </button>
+        <p class="drop-hint">No computador, você também pode arrastar um PDF para cá.</p>
+      </section>
+
+      <!-- Smart Install Banner (hidden once installed) -->
+      <section id="installBanner" class="install-card" hidden aria-label="Instalar aplicativo">
+        <div class="install-text">
+          <strong id="installTitle">Instalar na tela de início</strong>
+          <p id="installDesc">Abre em tela cheia como aplicativo e funciona offline.</p>
+        </div>
+        <button id="installBtn" class="secondary-btn" type="button">Instalar</button>
+      </section>
+
+      <!-- Recent PDFs -->
+      <section class="recents-section" aria-labelledby="recentsHeading">
+        <div class="section-head">
+          <h2 id="recentsHeading" class="section-title">Recentes no aparelho</h2>
+          <button id="clearRecentsBtn" class="text-btn" type="button" hidden>Limpar</button>
+        </div>
+        <div id="recentsEmpty" class="empty-state">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+          <p>Nenhum PDF aberto ainda.</p>
+          <span>Os arquivos abertos ficam salvos aqui com a última página lida.</span>
+        </div>
+        <ul id="recentsList" class="recents-list" hidden></ul>
+      </section>
+
+      <footer class="home-footer">
+        <span id="offlineStatus" class="status-pill">Preparando modo offline…</span>
+        <a href="/privacidade.html" class="footer-link">Política de Privacidade</a>
+      </footer>
+    </main>
+  </div>
+
+  <!-- READER VIEW -->
+  <div id="readerView" class="view reader-view" hidden>
+    <header id="readerTopBar" class="reader-bar reader-top">
+      <button id="backBtn" class="icon-btn" type="button" aria-label="Voltar para início" title="Voltar">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 18l-6-6 6-6"/>
+        </svg>
+      </button>
+      <div class="reader-doc-info">
+        <h2 id="readerTitle" class="reader-title">Documento.pdf</h2>
+        <span id="readerSub" class="reader-sub">Carregando…</span>
+      </div>
+      <div class="header-actions">
+        <button id="readerThemeBtn" class="icon-btn" type="button" aria-label="Alternar modo noturno" title="Modo noturno">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+        </button>
+        <button id="shareBtn" class="icon-btn" type="button" aria-label="Compartilhar PDF" title="Compartilhar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
+            <polyline points="16 6 12 2 8 6"/>
+            <line x1="12" y1="2" x2="12" y2="15"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="readerScroll" class="reader-scroll" tabindex="0">
+      <div id="readerLoader" class="reader-loader">
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="loaderText">Abrindo PDF…</p>
+      </div>
+      <div id="pagesContainer" class="pages-container"></div>
+    </div>
+
+    <nav id="readerBottomBar" class="reader-bar reader-bottom" aria-label="Controles de leitura">
+      <button id="pageJumpBtn" class="page-pill" type="button" title="Ir para uma página">
+        <span id="pageIndicator">1 / 1</span>
+      </button>
+      <div class="zoom-controls">
+        <button id="zoomOutBtn" class="icon-btn small" type="button" aria-label="Diminuir zoom" title="Diminuir zoom">−</button>
+        <button id="zoomResetBtn" class="zoom-label" type="button" title="Ajustar à largura">100%</button>
+        <button id="zoomInBtn" class="icon-btn small" type="button" aria-label="Aumentar zoom" title="Aumentar zoom">+</button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- MODAL: Jump to Page -->
+  <div id="jumpModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="jumpTitle">
+    <form id="jumpForm" class="modal-card">
+      <h3 id="jumpTitle">Ir para página</h3>
+      <label class="modal-label" for="jumpInput">Número da página (<span id="jumpRange">1–1</span>)</label>
+      <input id="jumpInput" class="modal-input" type="number" inputmode="numeric" min="1" step="1" required>
+      <div class="modal-actions">
+        <button id="jumpCancelBtn" class="text-btn" type="button">Cancelar</button>
+        <button class="primary-btn compact" type="submit">Ir</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- MODAL: Password Protected PDF -->
+  <div id="passwordModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="pwTitle">
+    <form id="passwordForm" class="modal-card">
+      <h3 id="pwTitle">PDF protegido por senha</h3>
+      <p id="pwMessage" class="modal-desc">Digite a senha para abrir este documento.</p>
+      <input id="pwInput" class="modal-input" type="password" autocomplete="off" placeholder="Senha do PDF" required>
+      <div class="modal-actions">
+        <button id="pwCancelBtn" class="text-btn" type="button">Cancelar</button>
+        <button class="primary-btn compact" type="submit">Abrir</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- MODAL: iOS Install Guide -->
+  <div id="iosModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="iosTitle">
+    <div class="modal-card">
+      <h3 id="iosTitle">Instalar no iPhone (Safari)</h3>
+      <ol class="steps-list">
+        <li>Abra este link no <strong>Safari</strong>.</li>
+        <li>Toque no botão <strong>Compartilhar</strong> (quadrado com seta para cima).</li>
+        <li>Role e toque em <strong>Adicionar à Tela de Início</strong>.</li>
+        <li>Confirme em <strong>Adicionar</strong>. O ícone <strong>PDF Free</strong> vai aparecer na sua tela.</li>
+      </ol>
+      <p class="modal-note">Para abrir um PDF do WhatsApp no iPhone: toque no PDF, escolha <strong>Salvar em Arquivos</strong> e depois clique em <strong>Escolher PDF</strong> dentro do PDF Free.</p>
+      <div class="modal-actions">
+        <button id="iosCloseBtn" class="primary-btn compact" type="button">Entendi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: About & Privacy -->
+  <div id="aboutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+    <div class="modal-card">
+      <h3 id="aboutTitle">Sobre o PDF Free</h3>
+      <p class="modal-desc">Leitor de PDF gratuito, sem anúncios, sem login e 100% offline. Todos os arquivos são lidos e salvos localmente no seu aparelho.</p>
+      <ul class="about-facts">
+        <li><strong>Coleta de dados:</strong> nenhuma</li>
+        <li><strong>Envio para servidores:</strong> nenhum</li>
+        <li><strong>WhatsApp no Android:</strong> aparece no menu Compartilhar após instalar</li>
+        <li><strong>WhatsApp no iPhone:</strong> salve em Arquivos e abra por "Escolher PDF" (limite do Safari)</li>
+      </ul>
+      <div class="modal-actions">
+        <a href="/privacidade.html" class="text-btn">Ver política</a>
+        <button id="aboutCloseBtn" class="primary-btn compact" type="button">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast feedback -->
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

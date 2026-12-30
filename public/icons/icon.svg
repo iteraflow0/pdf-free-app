@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="PDF Free">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#CC3C2D"/>
+      <stop offset="100%" stop-color="#94221C"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <path d="M30 22h46l22 22v62a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6V28a6 6 0 0 1 6-6z" fill="#FAF8F4"/>
+  <path d="M76 22l22 22H82a6 6 0 0 1-6-6V22z" fill="#E5E0D8"/>
+  <rect x="36" y="38" width="32" height="11" rx="3" fill="#C43426"/>
+  <rect x="36" y="60" width="50" height="6" rx="3" fill="#38363A"/>
+  <rect x="36" y="72" width="50" height="6" rx="3" fill="#38363A"/>
+  <rect x="36" y="84" width="38" height="6" rx="3" fill="#38363A"/>
+</svg>
