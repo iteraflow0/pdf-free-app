@@ -1,4 +1,4 @@
-// PDF Free v1.2.3 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
+// PDF Free v1.2.4 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
 
 const MAX_TOOL_PDF_BYTES = 100 * 1024 * 1024;
 const MAX_TOOL_TOTAL_PAGES = 300;
@@ -97,6 +97,9 @@ export async function mergePdfs(blobs) {
  * Extrai páginas específicas de um PDF (ex.: "1-3, 5") e retorna novo Uint8Array.
  */
 export async function extractPages(blob, rangeStr) {
+  if (!blob || blob.size > MAX_TOOL_PDF_BYTES) {
+    throw new Error('Este PDF ultrapassa o limite de 100 MB.');
+  }
   const { PDFDocument } = getPdfLib();
   let src;
   try {
@@ -107,6 +110,9 @@ export async function extractPages(blob, rangeStr) {
   }
   const total = src.getPageCount();
   const selected = parsePageRanges(rangeStr, total);
+  if (selected.length > MAX_TOOL_TOTAL_PAGES) {
+    throw new Error(`Limite máximo de ${MAX_TOOL_TOTAL_PAGES} páginas ao extrair.`);
+  }
 
   try {
     const out = await PDFDocument.create();

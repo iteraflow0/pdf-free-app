@@ -889,10 +889,14 @@ async function buildPageSlots() {
   applySearchHighlightClasses();
 }
 
+function getKeepRadius() {
+  return state.zoom >= 2.0 ? 2 : 4;
+}
+
 function pruneFarPageSlots(activePage) {
-  const keepRadius = state.zoom >= 2.0 ? 2 : 4;
+  const keepRadius = getKeepRadius();
   for (const slot of state.pageSlots) {
-    if ((slot.rendered || slot.renderTask) && Math.abs(slot.pageNum - activePage) > keepRadius) {
+    if ((slot.rendered || slot.renderTask || slot.renderRequested) && Math.abs(slot.pageNum - activePage) > keepRadius) {
       releasePageSlot(slot);
     }
   }
@@ -980,11 +984,17 @@ function attachObservers(epoch) {
 }
 
 async function renderPageSlot(slot, epoch) {
-  if (slot.rendered || slot.renderTask || !state.pdfDoc || epoch !== state.renderEpoch) return;
+  if (slot.rendered || slot.renderTask || slot.renderRequested || !state.pdfDoc || epoch !== state.renderEpoch) return;
+  if (Math.abs(slot.pageNum - state.currentPage) > getKeepRadius()) return;
+  slot.renderRequested = true;
   let page = null;
+  let canvas = null;
   try {
     page = await state.pdfDoc.getPage(slot.pageNum);
-    if (epoch !== state.renderEpoch) return;
+    if (epoch !== state.renderEpoch || !slot.renderRequested || Math.abs(slot.pageNum - state.currentPage) > getKeepRadius()) {
+      slot.renderRequested = false;
+      return;
+    }
 
     const unscaled = page.getViewport({ scale: 1 });
     slot.aspect = unscaled.height / unscaled.width;
@@ -997,7 +1007,7 @@ async function renderPageSlot(slot, epoch) {
     const scale = (cssW / unscaled.width) * dpr;
     const vp = page.getViewport({ scale });
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = Math.ceil(vp.width);
     canvas.height = Math.ceil(vp.height);
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -1006,18 +1016,29 @@ async function renderPageSlot(slot, epoch) {
     slot.renderTask = renderTask;
     await renderTask.promise;
 
-    if (epoch !== state.renderEpoch) {
+    if (epoch !== state.renderEpoch || !slot.renderRequested || Math.abs(slot.pageNum - state.currentPage) > getKeepRadius()) {
       canvas.width = 0;
       canvas.height = 0;
+      canvas = null;
+      slot.renderTask = null;
+      slot.renderRequested = false;
       return;
     }
 
     slot.el.replaceChildren(canvas);
     slot.canvas = canvas;
+    canvas = null;
     slot.rendered = true;
     slot.renderTask = null;
+    slot.renderRequested = false;
+    pruneFarPageSlots(state.currentPage);
   } catch (err) {
     slot.renderTask = null;
+    slot.renderRequested = false;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     if (err && err.name !== 'RenderingCancelledException') {
       console.error('Erro ao renderizar página', slot.pageNum, err);
     }
@@ -1029,6 +1050,7 @@ async function renderPageSlot(slot, epoch) {
 }
 
 function releasePageSlot(slot) {
+  slot.renderRequested = false;
   if (slot.renderTask) {
     try { slot.renderTask.cancel(); } catch (_) {}
     slot.renderTask = null;
@@ -1095,8 +1117,19 @@ function applyZoom(nextZoom, scrollTarget = null) {
     slot.el.style.height = `${Math.round(cssW * slot.aspect)}px`;
   }
 
-  // Posiciona scroll ANTES de religar observers para evitar salto e pagina errada
-  if (scrollTarget) {
+  // Posiciona scroll ANTES de religar observers usando ancora por pagina (zero erro do gap fixo)
+  if (scrollTarget && scrollTarget.anchorPageNum) {
+    const anchorSlot = state.pageSlots[scrollTarget.anchorPageNum - 1];
+    if (anchorSlot && anchorSlot.el) {
+      const targetLeft = anchorSlot.el.offsetLeft + scrollTarget.anchorRelX * anchorSlot.el.offsetWidth - scrollTarget.midRelX;
+      const targetTop = anchorSlot.el.offsetTop + scrollTarget.anchorRelY * anchorSlot.el.offsetHeight - scrollTarget.midRelY;
+      els.readerScroll.scrollTo({
+        left: Math.max(0, targetLeft),
+        top: Math.max(0, targetTop),
+        behavior: 'auto',
+      });
+    }
+  } else if (scrollTarget) {
     els.readerScroll.scrollTo({
       left: Math.max(0, scrollTarget.scrollLeft),
       top: Math.max(0, scrollTarget.scrollTop),
@@ -1460,10 +1493,15 @@ function renderListTool() {
 async function runListTool() {
   const isMerge = state.listToolMode === 'merge';
   const files = [...state.listToolFiles];
+  const myOpenEpoch = state.openEpoch;
   closeModal(els.listToolModal);
   setBusy(true, isMerge ? 'Juntando PDFs…' : 'Convertendo fotos em PDF…');
   try {
     const outBytes = isMerge ? await mergePdfs(files) : await imagesToPdf(files);
+    if (myOpenEpoch !== state.openEpoch) {
+      setBusy(false);
+      return;
+    }
     const blob = new Blob([outBytes], { type: 'application/pdf' });
     const outName = isMerge ? `PDF_Unido_${Date.now()}.pdf` : `Fotos_${Date.now()}.pdf`;
     setBusy(false);
@@ -1746,8 +1784,24 @@ function setupPinchZoom() {
     );
   }
 
-  let padLeft = 0;
-  let padTop = 0;
+  let anchorPageNum = 0;
+  let anchorRelX = 0.5;
+  let anchorRelY = 0;
+
+  function findAnchorSlot(midX, midY) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const slot of state.pageSlots) {
+      const r = slot.el.getBoundingClientRect();
+      if (midY >= r.top && midY <= r.bottom) return { slot, rect: r };
+      const d = Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
+      if (d < bestDist) {
+        bestDist = d;
+        best = { slot, rect: r };
+      }
+    }
+    return best;
+  }
 
   function resetVisualTransform() {
     els.pagesContainer.style.transform = '';
@@ -1767,18 +1821,23 @@ function setupPinchZoom() {
 
         const containerRect = els.pagesContainer.getBoundingClientRect();
         const scrollRect = els.readerScroll.getBoundingClientRect();
-        const cs = getComputedStyle(els.readerScroll);
-        padLeft = parseFloat(cs.paddingLeft) || 0;
-        padTop = parseFloat(cs.paddingTop) || 0;
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
 
-        // originX/Y em coordenadas internas do container
         originX = Math.max(0, midX - containerRect.left);
         originY = Math.max(0, midY - containerRect.top);
-        // midRelX/Y = posicao do dedo dentro da janela visivel do readerScroll
         midRelX = midX - scrollRect.left;
         midRelY = midY - scrollRect.top;
+
+        // Ancora exata na pagina sob os dedos (ignora o gap fixo de 12px entre paginas)
+        const anchor = findAnchorSlot(midX, midY);
+        if (anchor && anchor.rect.width > 0 && anchor.rect.height > 0) {
+          anchorPageNum = anchor.slot.pageNum;
+          anchorRelX = (midX - anchor.rect.left) / anchor.rect.width;
+          anchorRelY = (midY - anchor.rect.top) / anchor.rect.height;
+        } else {
+          anchorPageNum = 0;
+        }
         els.pagesContainer.style.transformOrigin = `${originX}px ${originY}px`;
       } else if (e.touches.length < 2 && active) {
         finishPinch();
@@ -1811,11 +1870,15 @@ function setupPinchZoom() {
     resetVisualTransform();
 
     if (Math.abs(finalZoom - prevZoom) >= 0.03) {
-      const ratio = finalZoom / prevZoom;
-      // Compensa paddingTop/paddingLeft do readerScroll (zero salto no soltar)
-      const targetLeft = Math.max(0, originX * ratio + padLeft - midRelX);
-      const targetTop = Math.max(0, originY * ratio + padTop - midRelY);
-      applyZoom(finalZoom, { scrollLeft: targetLeft, scrollTop: targetTop });
+      if (anchorPageNum > 0) {
+        applyZoom(finalZoom, { anchorPageNum, anchorRelX, anchorRelY, midRelX, midRelY });
+      } else {
+        const ratio = finalZoom / prevZoom;
+        applyZoom(finalZoom, {
+          scrollLeft: Math.max(0, originX * ratio - midRelX),
+          scrollTop: Math.max(0, originY * ratio - midRelY),
+        });
+      }
     } else {
       els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
     }
@@ -2018,9 +2081,14 @@ function wireEvents() {
     const rangeStr = els.splitInputRange.value;
     const targetBlob = state.splitTargetBlob;
     const targetName = state.splitTargetName;
+    const myOpenEpoch = state.openEpoch;
     setBusy(true, 'Extraindo páginas…');
     try {
       const outBytes = await extractPages(targetBlob, rangeStr);
+      if (myOpenEpoch !== state.openEpoch) {
+        setBusy(false);
+        return;
+      }
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       const newName = appendSuffixOnce(targetName || 'documento.pdf', '_extraido');
       setBusy(false);

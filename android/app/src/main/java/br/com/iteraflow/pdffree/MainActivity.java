@@ -43,6 +43,7 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFS_NAME = "pdffree_prefs";
     private static final String PREF_DARK_THEME = "dark_theme";
     private static final int MAX_BASE64_CHARS = 70_000_000; // ~50 MB em PDF binario
+    private static final long MAX_INCOMING_BYTES = 100L * 1024L * 1024L; // 100 MB
     private static final int MAX_PDF_NAME_LEN = 100;
 
     private final AtomicReference<PendingPdf> pendingPdf = new AtomicReference<>(null);
@@ -254,7 +255,15 @@ public class MainActivity extends BridgeActivity {
             }
             byte[] buf = new byte[16384];
             int len;
+            long totalBytes = 0;
             while ((len = in.read(buf)) > 0) {
+                totalBytes += len;
+                if (totalBytes > MAX_INCOMING_BYTES) {
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    notifyToast("Este PDF ultrapassa o limite de 100 MB.");
+                    return null;
+                }
                 fos.write(buf, 0, len);
             }
             fos.flush();
@@ -450,7 +459,12 @@ public class MainActivity extends BridgeActivity {
             ioExecutor.execute(() -> {
                 try {
                     deleteDirFiles(new File(getCacheDir(), "shared"), null);
-                    deleteDirFiles(new File(getCacheDir(), "incoming"), lastIncomingPath);
+                    // Limpar historico so esta disponivel na home (nenhum PDF aberto)
+                    String keep = (pendingPdf.get() != null) ? lastIncomingPath : null;
+                    deleteDirFiles(new File(getCacheDir(), "incoming"), keep);
+                    if (keep == null) {
+                        lastIncomingPath = null;
+                    }
                 } catch (Exception ignored) {
                 }
             });
