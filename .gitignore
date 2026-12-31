@@ -1,2 +1,9 @@
 ﻿node_modules/
+*.jks
+*.keystore
+*.p12
+*.b64
+*.apk
+keystore.properties
+
 

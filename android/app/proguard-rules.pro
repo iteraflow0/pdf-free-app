@@ -13,7 +13,15 @@
 #}
 
 -keepattributes *Annotation*
+-keepattributes JavascriptInterface
+-keep class br.com.iteraflow.pdffree.MainActivity {
+    public <init>();
+    public void load();
+}
 -keep class br.com.iteraflow.pdffree.MainActivity$PdfFreeBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class br.com.iteraflow.pdffree.MainActivity$PdfFreeBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
 
