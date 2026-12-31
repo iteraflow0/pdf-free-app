@@ -18,7 +18,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Setup Java 21
         uses: actions/setup-java@v5
@@ -26,25 +26,11 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Accept Android Licenses and inspect SDK
+      - name: Setup Android SDK Platform 37.0
         run: |
           SDK_BIN=$(ls -d /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)
-          echo "Using sdkmanager: $SDK_BIN"
           yes | "$SDK_BIN" --licenses > /dev/null || true
-          echo "=== Available android-36/37 packages ==="
-          "$SDK_BIN" --list 2>/dev/null | grep -E "platforms;android-3[67]" || true
-          PKG=$("$SDK_BIN" --list 2>/dev/null | grep -oE "platforms;android-37(\.[0-9]+)?" | sort -Vu | tail -n1 || true)
-          if [ -n "$PKG" ]; then
-            echo "Installing $PKG"
-            "$SDK_BIN" "$PKG" || true
-          else
-            echo "android-37 not found in channel 0; checking installed:"
-            ls /usr/local/lib/android/sdk/platforms || true
-            sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/g; s/targetSdkVersion = 37/targetSdkVersion = 36/g' android/variables.gradle
-            sed -i 's/androidxCoreVersion = .*/androidxCoreVersion = "1.16.0"/g; s/androidxActivityVersion = .*/androidxActivityVersion = "1.10.1"/g; s/androidxWebkitVersion = .*/androidxWebkitVersion = "1.13.0"/g; s/androidxAppCompatVersion = .*/androidxAppCompatVersion = "1.7.0"/g' android/variables.gradle
-            echo "=== Falling back to API 36 ==="
-            cat android/variables.gradle
-          fi
+          "$SDK_BIN" "platforms;android-37.0" "build-tools;36.0.0" || "$SDK_BIN" "platforms;android-37.0"
 
       - name: Sync Capacitor web assets
         run: |
