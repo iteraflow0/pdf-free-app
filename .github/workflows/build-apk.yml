@@ -37,16 +37,41 @@ jobs:
           npm ci
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ERROR: Missing one or more ANDROID_KEYSTORE_* / ANDROID_KEY_* secrets."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/pdf-free-release.jks"
+          ls -la "$RUNNER_TEMP/pdf-free-release.jks"
+
+      - name: Build Signed Release APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/pdf-free-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Prepare pdf-free.apk
+      - name: Prepare and verify pdf-free.apk
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk pdf-free.apk
+          cp android/app/build/outputs/apk/release/app-release.apk pdf-free.apk
           ls -lh pdf-free.apk
+          APKSIGNER=$(ls -d /usr/local/lib/android/sdk/build-tools/*/apksigner | sort -V | tail -n1)
+          "$APKSIGNER" verify --print-certs pdf-free.apk
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pdf-free-release.jks"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -58,6 +83,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-android
-          name: PDF Free v1.0 (Android)
-          body: "APK offline e sem anúncios do PDF Free. Define como leitor padrão de PDF no Android."
+          name: PDF Free v1.2.1 (Android)
+          body: "APK release assinado com chave fixa oficial Iteraflow, offline e sem anúncios. Define como leitor padrão de PDF no Android."
           files: pdf-free.apk
