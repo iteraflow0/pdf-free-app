@@ -178,7 +178,8 @@ const state = {
   baseWidth: 0,
   pageSlots: [],
   pageObserver: null,
-  activePageObserver: null,
+  activePageRaf: 0,
+  scrollActiveBound: false,
   currentPage: 1,
   openEpoch: 0,
   renderEpoch: 0,
@@ -193,6 +194,7 @@ const state = {
   searchIndex: -1,
   searchEpoch: 0,
   searchDebounce: null,
+  lastSearchQuery: '',
   // tools
   listToolMode: null,
   listToolFiles: [],
@@ -253,15 +255,17 @@ function renderThemeIcon(dark) {
   }
 }
 
-function applyTheme(dark) {
+function applyTheme(dark, persist = true) {
   document.documentElement.classList.toggle('dark', dark);
   els.metaThemeColor.content = dark ? '#1A1A1E' : '#B93224';
   els.homeThemeBtn.setAttribute('aria-pressed', String(dark));
   els.homeThemeBtn.setAttribute('aria-label', dark ? 'Mudar para modo claro' : 'Mudar para modo noturno');
   renderThemeIcon(dark);
-  try {
-    localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
-  } catch (_) {}
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
+    } catch (_) {}
+  }
   if (isNativeAndroid() && typeof window.PdfFreeAndroid.setSystemBarStyle === 'function') {
     try { window.PdfFreeAndroid.setSystemBarStyle(dark); } catch (_) {}
   }
@@ -271,11 +275,11 @@ function initTheme() {
   let saved = null;
   try { saved = localStorage.getItem(THEME_KEY); } catch (_) {}
   const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(dark);
+  applyTheme(dark, false);
 }
 
 function toggleTheme() {
-  applyTheme(!document.documentElement.classList.contains('dark'));
+  applyTheme(!document.documentElement.classList.contains('dark'), true);
 }
 
 // ---------- Feedback Helpers ----------
@@ -412,6 +416,7 @@ async function saveRecentFull(meta, blob) {
     if (blob) tx.objectStore(STORE_BLOBS).put({ id: meta.id, blob });
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Armazenamento cheio ou operação cancelada.'));
   });
   await pruneRecents();
 }
@@ -429,6 +434,7 @@ async function updateRecentMetaOnly(id, patch) {
     };
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Armazenamento cheio ou operação cancelada.'));
   });
 }
 
@@ -447,6 +453,7 @@ async function pruneRecents() {
     }
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Operação cancelada.'));
   });
 }
 
@@ -458,6 +465,7 @@ async function removeRecent(id) {
     tx.objectStore(STORE_BLOBS).delete(id);
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Operação cancelada.'));
   });
 }
 
@@ -469,6 +477,7 @@ async function clearAllRecents() {
     tx.objectStore(STORE_BLOBS).clear();
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Operação cancelada.'));
   });
 }
 
@@ -476,10 +485,11 @@ async function clearAllRecents() {
 function sanitizeFileName(raw) {
   let clean = String(raw || 'documento.pdf');
   try { clean = decodeURIComponent(clean); } catch (_) {}
-  clean = clean.replace(/[\\/:*?"<>|]/g, '_').trim();
+  clean = clean.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim();
   if (!clean) clean = 'documento.pdf';
-  if (!clean.toLowerCase().endsWith('.pdf')) clean += '.pdf';
-  return clean;
+  if (clean.toLowerCase().endsWith('.pdf')) clean = clean.slice(0, -4);
+  if (clean.length > 96) clean = clean.slice(0, 96).trim();
+  return (clean || 'documento') + '.pdf';
 }
 
 function appendSuffixOnce(name, suffix) {
@@ -600,9 +610,11 @@ async function renderRecents() {
 }
 
 // ---------- PDF Validation & Opening ----------
-async function looksLikePdf(blob, name) {
-  if (name && name.toLowerCase().endsWith('.pdf')) return true;
-  if (blob.type === 'application/pdf') return true;
+const MAX_PDF_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_NATIVE_EXPORT_BYTES = 50 * 1024 * 1024; // ~50 MB (base64 bridge limit)
+
+async function looksLikePdf(blob) {
+  if (!blob || typeof blob.slice !== 'function' || blob.size < 5) return false;
   try {
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
     return new TextDecoder('ascii').decode(head).includes('%PDF-');
@@ -639,9 +651,9 @@ function flushPendingPageSave() {
   const payload = state.pendingSavePayload;
   state.pendingSavePayload = null;
   if (payload) {
+    // Nunca regrava bookmarks aqui para nao sobrescrever alteracoes recentes (corrida M01)
     updateRecentMetaOnly(payload.id, {
       lastPage: payload.lastPage,
-      bookmarks: payload.bookmarks,
       lastOpenedAt: payload.lastOpenedAt,
     }).catch(() => {});
   }
@@ -650,9 +662,23 @@ function flushPendingPageSave() {
 function destroyCurrentPdf() {
   flushPendingPageSave();
   cancelPasswordPrompt();
+  // Fecha e limpa qualquer modal vinculado ao documento anterior (A01)
+  closeModal(els.signModal);
+  clearSignaturePad();
+  closeModal(els.readerMenuModal);
+  closeModal(els.bookmarksModal);
+  closeModal(els.splitModal);
+  closeModal(els.compressModal);
+  closeModal(els.jumpModal);
+
   state.renderEpoch += 1;
   state.searchEpoch += 1;
+  state.lastSearchQuery = '';
   clearTimeout(state.searchDebounce);
+  if (state.activePageRaf) {
+    cancelAnimationFrame(state.activePageRaf);
+    state.activePageRaf = 0;
+  }
   state.pageTextCache.clear();
   state.searchHits = [];
   state.searchIndex = -1;
@@ -669,10 +695,6 @@ function destroyCurrentPdf() {
   if (state.pageObserver) {
     state.pageObserver.disconnect();
     state.pageObserver = null;
-  }
-  if (state.activePageObserver) {
-    state.activePageObserver.disconnect();
-    state.activePageObserver = null;
   }
   for (const slot of state.pageSlots) {
     if (slot.renderTask) {
@@ -696,8 +718,12 @@ async function openPdfBlob(blob, rawName, options = {}) {
   const myEpoch = ++state.openEpoch;
   const name = sanitizeFileName(rawName);
 
-  if (!(await looksLikePdf(blob, name))) {
-    if (myEpoch === state.openEpoch) showToast('Este arquivo não é um PDF.');
+  if (!blob || blob.size > MAX_PDF_BYTES) {
+    if (myEpoch === state.openEpoch) showToast('PDF excede o limite de 100 MB.');
+    return false;
+  }
+  if (!(await looksLikePdf(blob))) {
+    if (myEpoch === state.openEpoch) showToast('Este arquivo não é um PDF válido.');
     return false;
   }
   if (myEpoch !== state.openEpoch) return false;
@@ -829,7 +855,6 @@ function computeBaseWidth() {
 async function buildPageSlots() {
   const epoch = ++state.renderEpoch;
   if (state.pageObserver) state.pageObserver.disconnect();
-  if (state.activePageObserver) state.activePageObserver.disconnect();
 
   els.pagesContainer.replaceChildren();
   state.pageSlots = [];
@@ -860,7 +885,60 @@ async function buildPageSlots() {
   }
   els.pagesContainer.appendChild(frag);
   attachObservers(epoch);
+  ensureNearPagesRendered(state.currentPage);
   applySearchHighlightClasses();
+}
+
+function pruneFarPageSlots(activePage) {
+  const keepRadius = state.zoom >= 2.0 ? 2 : 4;
+  for (const slot of state.pageSlots) {
+    if ((slot.rendered || slot.renderTask) && Math.abs(slot.pageNum - activePage) > keepRadius) {
+      releasePageSlot(slot);
+    }
+  }
+}
+
+function ensureNearPagesRendered(activePage) {
+  const renderRadius = state.zoom >= 2.0 ? 1 : 2;
+  for (const slot of state.pageSlots) {
+    if (!slot.rendered && !slot.renderTask && Math.abs(slot.pageNum - activePage) <= renderRadius) {
+      renderPageSlot(slot, state.renderEpoch);
+    }
+  }
+}
+
+function updateActivePageFromScroll() {
+  if (!state.pdfDoc || state.pageSlots.length === 0) return;
+  const scrollRect = els.readerScroll.getBoundingClientRect();
+  const headerH = els.readerChromeTop.getBoundingClientRect().height || 0;
+  const viewTop = scrollRect.top + headerH;
+  const viewBottom = scrollRect.bottom;
+  const viewCenter = (viewTop + viewBottom) / 2;
+
+  let bestPage = state.currentPage;
+  let bestScore = -1;
+  let bestCenterDist = Infinity;
+
+  for (const slot of state.pageSlots) {
+    const r = slot.el.getBoundingClientRect();
+    const visiblePx = Math.max(0, Math.min(r.bottom, viewBottom) - Math.max(r.top, viewTop));
+    if (visiblePx <= 0) continue;
+    const centerDist = Math.abs((r.top + r.bottom) / 2 - viewCenter);
+    if (visiblePx > bestScore + 1 || (Math.abs(visiblePx - bestScore) <= 1 && centerDist < bestCenterDist)) {
+      bestScore = visiblePx;
+      bestCenterDist = centerDist;
+      bestPage = slot.pageNum;
+    }
+  }
+
+  if (bestPage !== state.currentPage) {
+    state.currentPage = bestPage;
+    updatePageIndicator(bestPage);
+    updateBookmarkUi();
+    scheduleSaveLastPage(bestPage);
+    pruneFarPageSlots(bestPage);
+  }
+  ensureNearPagesRendered(bestPage);
 }
 
 function attachObservers(epoch) {
@@ -872,37 +950,32 @@ function attachObservers(epoch) {
         if (!slot) continue;
         if (entry.isIntersecting) {
           renderPageSlot(slot, epoch);
-        } else if (slot.rendered && Math.abs(pageNum - state.currentPage) > 4) {
+        } else if (slot.rendered || slot.renderTask) {
           releasePageSlot(slot);
         }
       }
+      pruneFarPageSlots(state.currentPage);
     },
     { root: els.readerScroll, rootMargin: '900px 0px' }
   );
 
-  state.activePageObserver = new IntersectionObserver(
-    (entries) => {
-      let best = null;
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        if (!best || entry.intersectionRatio > best.intersectionRatio) best = entry;
-      }
-      if (best) {
-        const pageNum = Number(best.target.dataset.page);
-        if (pageNum !== state.currentPage) {
-          state.currentPage = pageNum;
-          updatePageIndicator(pageNum);
-          updateBookmarkUi();
-          scheduleSaveLastPage(pageNum);
-        }
-      }
-    },
-    { root: els.readerScroll, threshold: [0.25, 0.5, 0.75] }
-  );
-
   for (const slot of state.pageSlots) {
     state.pageObserver.observe(slot.el);
-    state.activePageObserver.observe(slot.el);
+  }
+
+  if (!state.scrollActiveBound) {
+    state.scrollActiveBound = true;
+    els.readerScroll.addEventListener(
+      'scroll',
+      () => {
+        if (state.activePageRaf) return;
+        state.activePageRaf = requestAnimationFrame(() => {
+          state.activePageRaf = 0;
+          updateActivePageFromScroll();
+        });
+      },
+      { passive: true }
+    );
   }
 }
 
@@ -979,7 +1052,6 @@ function scheduleSaveLastPage(pageNum) {
   const snapshot = {
     id: state.currentDoc.id,
     lastPage: pageNum,
-    bookmarks: [...(state.currentDoc.bookmarks || [])],
     lastOpenedAt: Date.now(),
   };
   state.currentDoc.lastPage = pageNum;
@@ -1015,7 +1087,6 @@ function applyZoom(nextZoom, scrollTarget = null) {
 
   const epoch = ++state.renderEpoch;
   if (state.pageObserver) state.pageObserver.disconnect();
-  if (state.activePageObserver) state.activePageObserver.disconnect();
 
   const cssW = Math.round(state.baseWidth * state.zoom);
   for (const slot of state.pageSlots) {
@@ -1040,6 +1111,8 @@ function applyZoom(nextZoom, scrollTarget = null) {
     }
   }
   attachObservers(epoch);
+  updateActivePageFromScroll();
+  ensureNearPagesRendered(state.currentPage);
 }
 
 function closeReader() {
@@ -1091,6 +1164,7 @@ async function runSearch(query) {
   const epoch = ++state.searchEpoch;
   const raw = String(query || '').trim();
   const q = normalizeForSearch(raw);
+  state.lastSearchQuery = q;
   state.searchHits = [];
   state.searchIndex = -1;
   applySearchHighlightClasses();
@@ -1288,11 +1362,16 @@ async function applySignature() {
   const origName = state.currentDoc.name;
   const origPage = state.currentPage;
   const origBookmarks = [...(state.currentDoc.bookmarks || [])];
+  const myOpenEpoch = state.openEpoch;
 
   closeModal(els.signModal);
   setBusy(true, 'Aplicando assinatura no PDF…');
   try {
     const signedBytes = await stampSignatureOnPdf(origBlob, origPage, sigDataUrl, { position, normW: 0.30 });
+    if (myOpenEpoch !== state.openEpoch) {
+      setBusy(false);
+      return;
+    }
     const signedBlob = new Blob([signedBytes], { type: 'application/pdf' });
     const newName = appendSuffixOnce(origName, '_assinado');
     setBusy(false);
@@ -1399,8 +1478,12 @@ async function runListTool() {
 }
 
 async function openSplitModal(blob, name, totalPages = null) {
-  if (!(await looksLikePdf(blob, name))) {
-    showToast('Este arquivo não é um PDF.');
+  if (!blob || blob.size > MAX_PDF_BYTES) {
+    showToast('PDF excede o limite de 100 MB.');
+    return;
+  }
+  if (!(await looksLikePdf(blob))) {
+    showToast('Este arquivo não é um PDF válido.');
     return;
   }
   state.splitTargetBlob = blob;
@@ -1420,6 +1503,7 @@ async function runCompress(quality, scale) {
   const origName = state.currentDoc.name;
   const origPage = state.currentPage;
   const origBookmarks = [...(state.currentDoc.bookmarks || [])];
+  const myOpenEpoch = state.openEpoch;
   setBusy(true, 'Comprimindo páginas…');
   try {
     const bytes = await compressPdfFromDoc(state.pdfDoc, {
@@ -1429,6 +1513,10 @@ async function runCompress(quality, scale) {
         els.busyText.textContent = `Comprimindo página ${cur} de ${tot}…`;
       },
     });
+    if (myOpenEpoch !== state.openEpoch) {
+      setBusy(false);
+      return;
+    }
     const newBlob = new Blob([bytes], { type: 'application/pdf' });
     const newName = appendSuffixOnce(origName, '_comprimido');
     setBusy(false);
@@ -1457,6 +1545,10 @@ async function shareCurrentPdf() {
   const { name, blob } = state.currentDoc;
 
   if (isNativeAndroid() && typeof window.PdfFreeAndroid.sharePdfBase64 === 'function') {
+    if (blob.size > MAX_NATIVE_EXPORT_BYTES) {
+      showToast('PDF muito grande para compartilhar diretamente (limite 50 MB).');
+      return;
+    }
     setBusy(true, 'Abrindo menu de compartilhamento…');
     try {
       const b64 = await blobToBase64(blob);
@@ -1486,6 +1578,10 @@ async function saveCurrentPdf() {
   const { name, blob } = state.currentDoc;
 
   if (isNativeAndroid() && typeof window.PdfFreeAndroid.savePdfToDownloads === 'function') {
+    if (blob.size > MAX_NATIVE_EXPORT_BYTES) {
+      showToast('PDF muito grande para salvar por esta rota (limite 50 MB).');
+      return;
+    }
     setBusy(true, 'Salvando em Downloads…');
     try {
       const b64 = await blobToBase64(blob);
@@ -1650,6 +1746,9 @@ function setupPinchZoom() {
     );
   }
 
+  let padLeft = 0;
+  let padTop = 0;
+
   function resetVisualTransform() {
     els.pagesContainer.style.transform = '';
     els.pagesContainer.style.transformOrigin = '';
@@ -1668,10 +1767,13 @@ function setupPinchZoom() {
 
         const containerRect = els.pagesContainer.getBoundingClientRect();
         const scrollRect = els.readerScroll.getBoundingClientRect();
+        const cs = getComputedStyle(els.readerScroll);
+        padLeft = parseFloat(cs.paddingLeft) || 0;
+        padTop = parseFloat(cs.paddingTop) || 0;
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
 
-        // originX/Y em coordenadas internas do container (ja incluem o scroll atual)
+        // originX/Y em coordenadas internas do container
         originX = Math.max(0, midX - containerRect.left);
         originY = Math.max(0, midY - containerRect.top);
         // midRelX/Y = posicao do dedo dentro da janela visivel do readerScroll
@@ -1710,9 +1812,9 @@ function setupPinchZoom() {
 
     if (Math.abs(finalZoom - prevZoom) >= 0.03) {
       const ratio = finalZoom / prevZoom;
-      // formula correta sem somar scrollLeft/scrollTop duas vezes
-      const targetLeft = Math.max(0, originX * ratio - midRelX);
-      const targetTop = Math.max(0, originY * ratio - midRelY);
+      // Compensa paddingTop/paddingLeft do readerScroll (zero salto no soltar)
+      const targetLeft = Math.max(0, originX * ratio + padLeft - midRelX);
+      const targetTop = Math.max(0, originY * ratio + padTop - midRelY);
       applyZoom(finalZoom, { scrollLeft: targetLeft, scrollTop: targetTop });
     } else {
       els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -1830,6 +1932,9 @@ function wireEvents() {
     closeModal(els.confirmClearModal);
     try {
       await clearAllRecents();
+      if (isNativeAndroid() && typeof window.PdfFreeAndroid.clearTempCaches === 'function') {
+        try { window.PdfFreeAndroid.clearTempCaches(); } catch (_) {}
+      }
       await renderRecents();
       showToast('Histórico limpo.');
     } catch (_) {
@@ -1851,7 +1956,8 @@ function wireEvents() {
     if (e.key === 'Enter') {
       e.preventDefault();
       clearTimeout(state.searchDebounce);
-      if (state.searchHits.length > 0) stepSearch(1);
+      const currentQ = normalizeForSearch(String(els.searchInput.value || '').trim());
+      if (currentQ === state.lastSearchQuery && state.searchHits.length > 0) stepSearch(1);
       else runSearch(els.searchInput.value);
     }
   });
@@ -2027,6 +2133,7 @@ function wireEvents() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (!els.busyModal.hidden) return;
       if (closeTopModal()) return;
       if (!els.searchBar.hidden) toggleSearchBar(false);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !els.readerView.hidden) {
@@ -2037,6 +2144,7 @@ function wireEvents() {
 
   // Android hardware / gesture back button hook
   window.__pdffreeHandleBack = () => {
+    if (!els.busyModal.hidden) return true;
     if (closeTopModal()) return true;
     if (!els.readerView.hidden) {
       if (!els.searchBar.hidden) {

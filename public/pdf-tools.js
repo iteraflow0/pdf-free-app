@@ -1,4 +1,9 @@
-// PDF Free v1.2 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
+// PDF Free v1.2.3 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
+
+const MAX_TOOL_PDF_BYTES = 100 * 1024 * 1024;
+const MAX_TOOL_TOTAL_PAGES = 300;
+const MAX_COMPRESS_PAGES = 150;
+const MAX_IMAGE_FILES = 60;
 
 function getPdfLib() {
   if (!window.PDFLib) {
@@ -63,12 +68,21 @@ export async function mergePdfs(blobs) {
     throw new Error('Selecione pelo menos 2 PDFs para juntar.');
   }
   const { PDFDocument } = getPdfLib();
+  let totalBytes = 0;
+  for (const b of blobs) totalBytes += (b && b.size) || 0;
+  if (totalBytes > MAX_TOOL_PDF_BYTES) {
+    throw new Error('Os arquivos juntos ultrapassam o limite de 100 MB.');
+  }
   try {
     const merged = await PDFDocument.create();
     for (const blob of blobs) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
-      const pages = await merged.copyPages(src, src.getPageIndices());
+      const indices = src.getPageIndices();
+      if (merged.getPageCount() + indices.length > MAX_TOOL_TOTAL_PAGES) {
+        throw new Error(`Limite máximo de ${MAX_TOOL_TOTAL_PAGES} páginas ao juntar.`);
+      }
+      const pages = await merged.copyPages(src, indices);
       for (const page of pages) {
         merged.addPage(page);
       }
@@ -112,6 +126,9 @@ export async function extractPages(blob, rangeStr) {
 export async function imagesToPdf(files) {
   if (!files || files.length === 0) {
     throw new Error('Selecione pelo menos uma foto.');
+  }
+  if (files.length > MAX_IMAGE_FILES) {
+    throw new Error(`Limite máximo de ${MAX_IMAGE_FILES} fotos por vez.`);
   }
   const { PDFDocument } = getPdfLib();
   const pdf = await PDFDocument.create();
@@ -198,8 +215,11 @@ async function loadImageForPdf(file) {
  */
 export async function compressPdfFromDoc(pdfDoc, { quality = 0.58, scale = 1.35, onProgress } = {}) {
   const { PDFDocument } = getPdfLib();
-  const out = await PDFDocument.create();
   const total = pdfDoc.numPages;
+  if (total > MAX_COMPRESS_PAGES) {
+    throw new Error(`Limite de ${MAX_COMPRESS_PAGES} páginas para comprimir no aparelho.`);
+  }
+  const out = await PDFDocument.create();
 
   for (let i = 1; i <= total; i++) {
     if (onProgress) onProgress(i, total);

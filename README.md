@@ -6,7 +6,7 @@ Leitor de PDF rápido, **100% offline**, gratuito, sem anúncios, sem login e se
 - **Versão Web / iPhone (PWA):** https://pdf-free-pwa.pages.dev/
 - **Política de Privacidade:** https://pdf-free-pwa.pages.dev/privacidade
 
-## Recursos (v1.1)
+## Recursos (v1.2.3)
 - Abertura nativa no Android (`ACTION_VIEW` para `application/pdf` -> **Abrir com / Sempre** e `ACTION_SEND` -> menu **Compartilhar** do WhatsApp).
 - **Zero permissão de `INTERNET`** no APK Android (prova técnica de funcionamento 100% offline).
 - **Busca de texto** dentro do PDF com navegação entre ocorrências e destaque da página.
@@ -16,7 +16,8 @@ Leitor de PDF rápido, **100% offline**, gratuito, sem anúncios, sem login e se
 - Zoom por botões e pinça, salto rápido de página, modo noturno e suporte a PDFs protegidos por senha.
 - Renderização local com Mozilla `pdfjs-dist` e manipulação com `pdf-lib` (zero CDN, zero envio para servidores).
 
-*Planejado para v1.2: OCR pesquisável de fotos em português (mantido fora da v1.1 para preservar o APK leve).*
+- **Assinatura fixa oficial** no Android (atualizações da v1.2.1+ instalam por cima sem desinstalar) e build `release` otimizado com R8 (~3,8 MB).
+- *Planejado para futura versão: OCR pesquisável de fotos em português (mantido fora para preservar o APK leve).*
 
 ## Como instalar
 ### Android (APK direto)

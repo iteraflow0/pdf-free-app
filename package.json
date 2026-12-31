@@ -1,6 +1,6 @@
 {
   "name": "pdf-free-pwa",
-  "version": "1.0.0",
+  "version": "1.2.3",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -8,7 +8,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "@capacitor/android": "9.2.1",

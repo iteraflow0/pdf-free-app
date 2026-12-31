@@ -3,6 +3,8 @@ package br.com.iteraflow.pdffree;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -38,17 +40,27 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static final String PREFS_NAME = "pdffree_prefs";
+    private static final String PREF_DARK_THEME = "dark_theme";
+    private static final int MAX_BASE64_CHARS = 70_000_000; // ~50 MB em PDF binario
+    private static final int MAX_PDF_NAME_LEN = 100;
+
     private final AtomicReference<PendingPdf> pendingPdf = new AtomicReference<>(null);
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private boolean bridgeAttached = false;
     private String lastHandledIntentKey = null;
+    private volatile Boolean lastAppliedDark = null;
+    private volatile String lastIncomingPath = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
 
-        applyWindowColors(true);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean initialDark = prefs.contains(PREF_DARK_THEME) ? prefs.getBoolean(PREF_DARK_THEME, systemDark) : systemDark;
+        applyWindowColors(initialDark, false);
         attachBridge();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -90,6 +102,23 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
         attachBridge();
         handleIncomingIntent(intent, true);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Reaplica o tema manual DEPOIS do post() interno do SystemBars do Capacitor
+        getWindow().getDecorView().post(() ->
+            getWindow().getDecorView().post(() -> {
+                Boolean dark = lastAppliedDark;
+                if (dark == null) {
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    boolean sysDark = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                    dark = prefs.contains(PREF_DARK_THEME) ? prefs.getBoolean(PREF_DARK_THEME, sysDark) : sysDark;
+                }
+                applyWindowColors(dark, false);
+            })
+        );
     }
 
     @Override
@@ -152,10 +181,11 @@ public class MainActivity extends BridgeActivity {
             String displayName = resolveDisplayName(targetUri);
             File copied = copyUriToCache(targetUri);
             if (copied == null) {
-                dispatchJsEvent("window.dispatchEvent(new CustomEvent('pdffree-incoming-error',{detail:'Nao foi possivel ler o PDF recebido.'}));");
+                dispatchJsEvent("window.dispatchEvent(new CustomEvent('pdffree-incoming-error',{detail:'Não foi possível ler o PDF recebido.'}));");
                 return;
             }
 
+            lastIncomingPath = copied.getAbsolutePath();
             pendingPdf.set(new PendingPdf(copied.getAbsolutePath(), displayName));
             if (notifyWeb) {
                 dispatchJsEvent("window.dispatchEvent(new Event('pdffree-incoming'));");
@@ -168,10 +198,16 @@ public class MainActivity extends BridgeActivity {
 
     private String sanitizePdfName(String raw) {
         String name = (raw == null || raw.trim().isEmpty()) ? "documento.pdf" : raw;
-        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
         if (name.isEmpty()) name = "documento.pdf";
-        if (!name.toLowerCase().endsWith(".pdf")) name += ".pdf";
-        return name;
+        if (name.toLowerCase().endsWith(".pdf")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        if (name.isEmpty()) name = "documento";
+        if (name.length() > MAX_PDF_NAME_LEN - 4) {
+            name = name.substring(0, MAX_PDF_NAME_LEN - 4).trim();
+        }
+        return name + ".pdf";
     }
 
     private String resolveDisplayName(Uri uri) {
@@ -235,7 +271,14 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void applyWindowColors(boolean dark) {
+    private void applyWindowColors(boolean dark, boolean persist) {
+        lastAppliedDark = dark;
+        if (persist) {
+            try {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_DARK_THEME, dark).apply();
+            } catch (Exception ignored) {
+            }
+        }
         int bgColor = dark ? Color.parseColor("#111113") : Color.parseColor("#F6F5F1");
         try {
             getWindow().getDecorView().setBackgroundColor(bgColor);
@@ -250,6 +293,18 @@ public class MainActivity extends BridgeActivity {
             ctrl.setAppearanceLightStatusBars(!dark);
             ctrl.setAppearanceLightNavigationBars(!dark);
         } catch (Exception ignored) {
+        }
+    }
+
+    private void deleteDirFiles(File dir, String keepAbsolutePath) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile() && (keepAbsolutePath == null || !f.getAbsolutePath().equals(keepAbsolutePath))) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
         }
     }
 
@@ -309,6 +364,10 @@ public class MainActivity extends BridgeActivity {
         public void sharePdfBase64(String fileName, String base64Data) {
             ioExecutor.execute(() -> {
                 try {
+                    if (base64Data == null || base64Data.isEmpty() || base64Data.length() > MAX_BASE64_CHARS) {
+                        notifyToast("PDF muito grande para compartilhar diretamente (limite ~50 MB).");
+                        return;
+                    }
                     String safeName = sanitizePdfName(fileName);
                     byte[] data = Base64.decode(base64Data, Base64.DEFAULT);
                     File out = writeSharedFile(safeName, data);
@@ -326,8 +385,10 @@ public class MainActivity extends BridgeActivity {
                     Intent chooser = Intent.createChooser(shareIntent, "Compartilhar PDF");
                     chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     runOnUiThread(() -> startActivity(chooser));
+                } catch (OutOfMemoryError oom) {
+                    notifyToast("Memória insuficiente para compartilhar este PDF.");
                 } catch (Exception e) {
-                    notifyToast("Nao foi possivel compartilhar este PDF.");
+                    notifyToast("Não foi possível compartilhar este PDF.");
                 }
             });
         }
@@ -335,7 +396,13 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void savePdfToDownloads(String fileName, String base64Data) {
             ioExecutor.execute(() -> {
+                Uri itemUri = null;
+                ContentResolver resolver = getContentResolver();
                 try {
+                    if (base64Data == null || base64Data.isEmpty() || base64Data.length() > MAX_BASE64_CHARS) {
+                        notifyToast("PDF muito grande para salvar por esta rota (limite ~50 MB).");
+                        return;
+                    }
                     String safeName = sanitizePdfName(fileName);
                     byte[] data = Base64.decode(base64Data, Base64.DEFAULT);
 
@@ -346,8 +413,7 @@ public class MainActivity extends BridgeActivity {
                         values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
                         values.put(MediaStore.Downloads.IS_PENDING, 1);
 
-                        ContentResolver resolver = getContentResolver();
-                        Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                         if (itemUri == null) throw new Exception("MediaStore retornou null");
 
                         try (OutputStream os = resolver.openOutputStream(itemUri)) {
@@ -357,21 +423,42 @@ public class MainActivity extends BridgeActivity {
                         }
                         values.clear();
                         values.put(MediaStore.Downloads.IS_PENDING, 0);
-                        resolver.update(itemUri, values, null, null);
+                        int updated = resolver.update(itemUri, values, null, null);
+                        if (updated <= 0) throw new Exception("MediaStore não publicou o arquivo");
+                        itemUri = null; // publicado com sucesso, nao apagar
                         notifyToast("Salvo em Downloads: " + safeName);
                     } else {
                         // Android 8/9: abre menu de compartilhar/salvar
                         sharePdfBase64(safeName, base64Data);
                     }
+                } catch (OutOfMemoryError oom) {
+                    if (itemUri != null) {
+                        try { resolver.delete(itemUri, null, null); } catch (Exception ignored) {}
+                    }
+                    notifyToast("Memória insuficiente para salvar este PDF.");
                 } catch (Exception e) {
-                    notifyToast("Nao foi possivel salvar em Downloads.");
+                    if (itemUri != null) {
+                        try { resolver.delete(itemUri, null, null); } catch (Exception ignored) {}
+                    }
+                    notifyToast("Não foi possível salvar em Downloads.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearTempCaches() {
+            ioExecutor.execute(() -> {
+                try {
+                    deleteDirFiles(new File(getCacheDir(), "shared"), null);
+                    deleteDirFiles(new File(getCacheDir(), "incoming"), lastIncomingPath);
+                } catch (Exception ignored) {
                 }
             });
         }
 
         @JavascriptInterface
         public void setSystemBarStyle(boolean dark) {
-            runOnUiThread(() -> applyWindowColors(dark));
+            runOnUiThread(() -> applyWindowColors(dark, true));
         }
     }
 }
