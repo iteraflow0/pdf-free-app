@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdf-free-v7';
+const CACHE_NAME = 'pdf-free-v8';
 const SHARED_CACHE = 'pdf-free-shared-v1';
 
 const APP_SHELL = [

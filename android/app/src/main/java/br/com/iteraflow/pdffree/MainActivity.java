@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -47,6 +48,7 @@ public class MainActivity extends BridgeActivity {
         EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
 
+        applyWindowColors(true);
         attachBridge();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -233,6 +235,24 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void applyWindowColors(boolean dark) {
+        int bgColor = dark ? Color.parseColor("#111113") : Color.parseColor("#F6F5F1");
+        try {
+            getWindow().getDecorView().setBackgroundColor(bgColor);
+            WebView webView = getSafeWebView();
+            if (webView != null) {
+                webView.setBackgroundColor(bgColor);
+            }
+            WindowInsetsControllerCompat ctrl = new WindowInsetsControllerCompat(
+                getWindow(),
+                getWindow().getDecorView()
+            );
+            ctrl.setAppearanceLightStatusBars(!dark);
+            ctrl.setAppearanceLightNavigationBars(!dark);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void notifyToast(String message) {
         String safe = JSONObject.quote(message);
         dispatchJsEvent("window.dispatchEvent(new CustomEvent('pdffree-native-toast',{detail:" + safe + "}));");
@@ -351,17 +371,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setSystemBarStyle(boolean dark) {
-            runOnUiThread(() -> {
-                try {
-                    WindowInsetsControllerCompat ctrl = new WindowInsetsControllerCompat(
-                        getWindow(),
-                        getWindow().getDecorView()
-                    );
-                    ctrl.setAppearanceLightStatusBars(!dark);
-                    ctrl.setAppearanceLightNavigationBars(!dark);
-                } catch (Exception ignored) {
-                }
-            });
+            runOnUiThread(() -> applyWindowColors(dark));
         }
     }
 }

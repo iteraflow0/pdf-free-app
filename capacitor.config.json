@@ -2,7 +2,7 @@
   "appId": "br.com.iteraflow.pdffree",
   "appName": "PDF Free",
   "webDir": "public",
-  "backgroundColor": "#F6F5F1",
+  "backgroundColor": "#111113",
   "server": {
     "androidScheme": "https"
   }
