@@ -747,9 +747,32 @@ async function checkIncomingSharedPdf() {
   }
 }
 
+// ---------- Native Android Bridge (Capacitor APK) ----------
+function isNativeAndroid() {
+  return Boolean(window.PdfFreeAndroid && typeof window.PdfFreeAndroid.takePendingPdf === 'function');
+}
+
+async function checkIncomingAndroidPdf() {
+  if (!isNativeAndroid()) return;
+  try {
+    const raw = window.PdfFreeAndroid.takePendingPdf();
+    if (!raw) return;
+    const info = JSON.parse(raw);
+    if (!info || !info.url) return;
+    const res = await fetch(info.url);
+    if (!res.ok) throw new Error('Falha ao ler arquivo local');
+    const blob = await res.blob();
+    await openPdfBlob(blob, info.name || 'documento.pdf');
+  } catch (err) {
+    console.error('Erro ao abrir PDF vindo do Android:', err);
+    showToast('Não foi possível abrir o PDF recebido.');
+  }
+}
+
 // ---------- Install Detection (iOS Safari vs Android Chrome) ----------
 function isStandalone() {
   return (
+    isNativeAndroid() ||
     window.matchMedia('(display-mode: standalone)').matches ||
     window.navigator.standalone === true
   );
@@ -792,6 +815,11 @@ function setupInstallBanner() {
 
 // ---------- Service Worker ----------
 function registerServiceWorker() {
+  if (isNativeAndroid()) {
+    els.offlineStatus.textContent = 'App Android · 100% offline';
+    els.offlineStatus.classList.add('ready');
+    return;
+  }
   if (!('serviceWorker' in navigator)) {
     els.offlineStatus.textContent = 'Navegador sem suporte a modo offline';
     return;
@@ -995,6 +1023,10 @@ function wireEvents() {
     }
   });
 
+  window.addEventListener('pdffree-incoming', () => {
+    checkIncomingAndroidPdf();
+  });
+
   setupPinchZoom();
 }
 
@@ -1005,6 +1037,7 @@ async function init() {
   setupInstallBanner();
   registerServiceWorker();
   await renderRecents();
+  await checkIncomingAndroidPdf();
   await checkIncomingSharedPdf();
 }
 
