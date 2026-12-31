@@ -1,11 +1,14 @@
-const CACHE_NAME = 'pdf-free-v3';
+const CACHE_NAME = 'pdf-free-v4';
 const SHARED_CACHE = 'pdf-free-shared-v1';
 
 const APP_SHELL = [
   '/',
   '/index.html',
+  '/styles.css?v=11',
   '/styles.css',
+  '/app.js?v=11',
   '/app.js',
+  '/pdf-tools.js',
   '/privacidade.html',
   '/manifest.webmanifest',
   '/icons/icon.svg',
@@ -14,6 +17,7 @@ const APP_SHELL = [
   '/icons/apple-touch-icon.png',
   '/vendor/pdfjs/pdf.min.mjs',
   '/vendor/pdfjs/pdf.worker.min.mjs',
+  '/vendor/pdf-lib/pdf-lib.min.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -40,7 +44,6 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Android Chrome Web Share Target (POST multipart/form-data)
   if (request.method === 'POST' && url.pathname === '/share-handler') {
     event.respondWith(handleShareTarget(request));
     return;
@@ -50,7 +53,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Serve temporary shared PDF blobs stored by share_target
   if (url.pathname.startsWith('/__shared__/')) {
     event.respondWith(
       caches.open(SHARED_CACHE).then((cache) => cache.match(request)).then((res) => res || new Response('Not found', { status: 404 }))
@@ -58,7 +60,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: network first with offline cache fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -74,7 +75,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets, PDF.js worker, cmaps, standard_fonts, wasm: cache-first + runtime populate
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;
@@ -108,8 +108,7 @@ async function handleShareTarget(request) {
       );
       return Response.redirect(`/?shared=${encodeURIComponent(key)}`, 303);
     }
-  } catch (err) {
-    // Fallback to home with error flag
+  } catch (_) {
     return Response.redirect('/?shareError=1', 303);
   }
   return Response.redirect('/?shareError=1', 303);

@@ -52,7 +52,5 @@
         </provider>
     </application>
 
-    <!-- Permissions -->
-
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Zero permissao de INTERNET: app 100% offline por design (v1.1) -->
 </manifest>
