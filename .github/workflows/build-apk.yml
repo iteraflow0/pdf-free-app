@@ -15,6 +15,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Read app version from build.gradle
+        id: ver
+        run: |
+          VER=$(grep -E 'versionName "' android/app/build.gradle | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VER" ]; then
+            echo "ERROR: Could not read versionName from android/app/build.gradle"
+            exit 1
+          fi
+          echo "app_version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $VER"
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -62,12 +73,19 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Prepare and verify pdf-free.apk
+      - name: Prepare and verify pdf-free.apk signature and fingerprint
         run: |
+          EXPECTED_SHA256="83bc570150420298c4111b936f5563ab5bf30307ab423293df3e28180977a498"
           cp android/app/build/outputs/apk/release/app-release.apk pdf-free.apk
           ls -lh pdf-free.apk
           APKSIGNER=$(ls -d /usr/local/lib/android/sdk/build-tools/*/apksigner | sort -V | tail -n1)
-          "$APKSIGNER" verify --print-certs pdf-free.apk
+          VERIFY_OUT=$("$APKSIGNER" verify --print-certs pdf-free.apk)
+          echo "$VERIFY_OUT"
+          if ! echo "$VERIFY_OUT" | grep -qi "$EXPECTED_SHA256"; then
+            echo "ERROR: APK certificate SHA-256 does not match official fixed keystore!"
+            exit 1
+          fi
+          echo "OK: Certificate SHA-256 matches official fixed keystore."
 
       - name: Cleanup temporary keystore
         if: always()
@@ -83,6 +101,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-android
-          name: PDF Free v1.2.1 (Android)
-          body: "APK release assinado com chave fixa oficial Iteraflow, offline e sem anúncios. Define como leitor padrão de PDF no Android."
+          name: PDF Free v${{ steps.ver.outputs.app_version }} (Android)
+          body: "APK release v${{ steps.ver.outputs.app_version }} assinado com chave fixa oficial Iteraflow, offline e sem anúncios. Aviso: quem usa v1.2 ou anterior (debug) deve salvar seus arquivos e desinstalar 1 única vez; da v1.2.1+ em diante atualiza por cima sem desinstalar."
           files: pdf-free.apk
