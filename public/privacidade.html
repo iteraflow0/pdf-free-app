@@ -5,22 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Política de Privacidade — PDF Free</title>
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=13">
 </head>
 <body>
-  <main class="home-main">
+  <main class="home-main safe-top-main">
     <div class="hero-card">
       <h1 class="hero-title">Política de Privacidade — PDF Free</h1>
-      <p class="hero-desc"><strong>Última atualização:</strong> 30 de dezembro de 2026</p>
+      <p class="hero-desc"><strong>Última atualização:</strong> 31 de dezembro de 2026</p>
       <p class="modal-desc">O <strong>PDF Free</strong> é um leitor de PDF gratuito, sem anúncios e sem criação de conta. Todo o processamento acontece exclusivamente no seu próprio dispositivo.</p>
       <ul class="about-facts">
         <li><strong>Coleta de dados pessoais:</strong> não coletamos nome, e-mail, localização, identificadores de dispositivo nem histórico de leitura.</li>
-        <li><strong>Arquivos PDF:</strong> os documentos abertos nunca são enviados para servidores externos. O histórico de recentes fica salvo apenas no armazenamento local (IndexedDB) do seu navegador/aparelho.</li>
+        <li><strong>Arquivos PDF:</strong> os documentos abertos nunca são enviados para servidores externos. O histórico de recentes fica salvo apenas no armazenamento local (IndexedDB) do seu aparelho, com backup automático em nuvem desativado no APK Android.</li>
         <li><strong>Publicidade e rastreadores:</strong> não utilizamos anúncios, cookies de rastreamento nem bibliotecas de analytics de terceiros.</li>
-        <li><strong>Remoção de dados:</strong> você pode apagar todos os PDFs recentes a qualquer momento pelo botão "Limpar" na tela inicial ou limpando os dados do navegador.</li>
+        <li><strong>Remoção de dados:</strong> você pode apagar todos os PDFs recentes a qualquer momento pelo botão "Limpar" na tela inicial ou limpando os dados do aplicativo.</li>
       </ul>
       <a href="/" class="primary-btn compact">Voltar ao PDF Free</a>
     </div>
   </main>
+  <script>
+    try {
+      var t = localStorage.getItem('pdffree-theme');
+      if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+        document.documentElement.classList.add('dark');
+      }
+    } catch (e) {}
+  </script>
 </body>
 </html>

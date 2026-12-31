@@ -12,9 +12,9 @@
 #   public *;
 #}
 
--keepattributes JavascriptInterface
--keepclassmembers class br.com.iteraflow.pdffree.MainActivity$PdfFreeBridge {
-    public *;
+-keepattributes *Annotation*
+-keep class br.com.iteraflow.pdffree.MainActivity$PdfFreeBridge {
+    @android.webkit.JavascriptInterface <methods>;
 }
 
 # Uncomment this to preserve the line number information for

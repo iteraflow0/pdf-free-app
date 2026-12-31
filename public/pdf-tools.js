@@ -1,5 +1,4 @@
-// PDF Free v1.1 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
-// Depende de /vendor/pdf-lib/pdf-lib.min.js (global window.PDFLib)
+// PDF Free v1.2 — Ferramentas PDF 100% offline usando pdf-lib (MIT)
 
 function getPdfLib() {
   if (!window.PDFLib) {
@@ -8,11 +7,23 @@ function getPdfLib() {
   return window.PDFLib;
 }
 
+function translatePdfError(err, fallback) {
+  const msg = String((err && err.message) || err || '');
+  const name = String((err && err.name) || '');
+  if (/encrypted/i.test(name) || /encrypted|password/i.test(msg)) {
+    return 'Este PDF é protegido por senha. Remova a senha antes de usar esta ferramenta.';
+  }
+  if (/failed to parse|invalid pdf|no pdf header/i.test(msg)) {
+    return 'Arquivo PDF inválido ou corrompido.';
+  }
+  return fallback || msg || 'Erro ao processar PDF.';
+}
+
 /**
- * Converte string como "1-3, 5, 8-10" em lista de páginas 1-indexed válidas.
+ * Converte string como "1-3, 5, 8 - 10" em lista de páginas 1-indexed válidas.
  */
 export function parsePageRanges(raw, maxPages) {
-  const clean = String(raw || '').trim();
+  const clean = String(raw || '').trim().replace(/\s*-\s*/g, '-');
   if (!clean) throw new Error('Informe as páginas (ex.: 1-3, 5).');
 
   const result = [];
@@ -52,18 +63,20 @@ export async function mergePdfs(blobs) {
     throw new Error('Selecione pelo menos 2 PDFs para juntar.');
   }
   const { PDFDocument } = getPdfLib();
-  const merged = await PDFDocument.create();
-
-  for (const blob of blobs) {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
-    const pages = await merged.copyPages(src, src.getPageIndices());
-    for (const page of pages) {
-      merged.addPage(page);
+  try {
+    const merged = await PDFDocument.create();
+    for (const blob of blobs) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+      const pages = await merged.copyPages(src, src.getPageIndices());
+      for (const page of pages) {
+        merged.addPage(page);
+      }
     }
+    return await merged.save();
+  } catch (err) {
+    throw new Error(translatePdfError(err, 'Não foi possível juntar estes PDFs.'));
   }
-
-  return merged.save();
 }
 
 /**
@@ -71,17 +84,26 @@ export async function mergePdfs(blobs) {
  */
 export async function extractPages(blob, rangeStr) {
   const { PDFDocument } = getPdfLib();
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  let src;
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  } catch (err) {
+    throw new Error(translatePdfError(err, 'Não foi possível ler este PDF.'));
+  }
   const total = src.getPageCount();
   const selected = parsePageRanges(rangeStr, total);
 
-  const out = await PDFDocument.create();
-  const copied = await out.copyPages(src, selected.map((n) => n - 1));
-  for (const page of copied) {
-    out.addPage(page);
+  try {
+    const out = await PDFDocument.create();
+    const copied = await out.copyPages(src, selected.map((n) => n - 1));
+    for (const page of copied) {
+      out.addPage(page);
+    }
+    return await out.save();
+  } catch (err) {
+    throw new Error(translatePdfError(err, 'Não foi possível extrair as páginas.'));
   }
-  return out.save();
 }
 
 /**
@@ -93,17 +115,14 @@ export async function imagesToPdf(files) {
   }
   const { PDFDocument } = getPdfLib();
   const pdf = await PDFDocument.create();
-  // A4 em pontos PDF (72 DPI): 595.28 x 841.89
   const A4_W = 595.28;
   const A4_H = 841.89;
   const MARGIN = 18;
 
   for (const file of files) {
-    const { dataUrl, width, height, isPng } = await loadImageForPdf(file);
-    const bytes = dataUrlToBytes(dataUrl);
-    const embedded = isPng ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
+    const { jpgBytes, width, height } = await loadImageForPdf(file);
+    const embedded = await pdf.embedJpg(jpgBytes);
 
-    // Orientação automática (paisagem para fotos deitadas)
     const landscape = width > height;
     const pageW = landscape ? A4_H : A4_W;
     const pageH = landscape ? A4_W : A4_H;
@@ -123,8 +142,20 @@ export async function imagesToPdf(files) {
   return pdf.save();
 }
 
+async function canvasToJpgBytes(canvas, quality) {
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Falha ao codificar imagem.'))),
+      'image/jpeg',
+      quality
+    );
+  });
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
 async function loadImageForPdf(file) {
   const objUrl = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
   try {
     const img = await new Promise((resolve, reject) => {
       const el = new Image();
@@ -133,17 +164,19 @@ async function loadImageForPdf(file) {
       el.src = objUrl;
     });
 
-    // Limita resolução máxima para manter o PDF leve e seguro na memória do celular
-    const MAX_DIM = 2000;
     let w = img.naturalWidth;
     let h = img.naturalHeight;
+    if (!w || !h || w <= 0 || h <= 0) {
+      throw new Error(`Imagem inválida: "${file.name || 'foto'}".`);
+    }
+
+    const MAX_DIM = 2000;
     if (Math.max(w, h) > MAX_DIM) {
       const s = MAX_DIM / Math.max(w, h);
       w = Math.round(w * s);
       h = Math.round(h * s);
     }
 
-    const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -151,14 +184,11 @@ async function loadImageForPdf(file) {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    // JPEG 0.86 dá ótimo equilíbrio entre nitidez e peso leve
-    return {
-      dataUrl: canvas.toDataURL('image/jpeg', 0.86),
-      width: w,
-      height: h,
-      isPng: false,
-    };
+    const jpgBytes = await canvasToJpgBytes(canvas, 0.86);
+    return { jpgBytes, width: w, height: h };
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     URL.revokeObjectURL(objUrl);
   }
 }
@@ -174,61 +204,97 @@ export async function compressPdfFromDoc(pdfDoc, { quality = 0.58, scale = 1.35,
   for (let i = 1; i <= total; i++) {
     if (onProgress) onProgress(i, total);
     const page = await pdfDoc.getPage(i);
-    const baseVp = page.getViewport({ scale: 1 });
-    const renderVp = page.getViewport({ scale });
-
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(renderVp.width);
-    canvas.height = Math.ceil(renderVp.height);
-    const ctx = canvas.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    try {
+      const baseVp = page.getViewport({ scale: 1 });
+      const renderVp = page.getViewport({ scale });
 
-    await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
-    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
-    const jpgBytes = dataUrlToBytes(jpegUrl);
-    canvas.width = 0;
-    canvas.height = 0;
+      canvas.width = Math.ceil(renderVp.width);
+      canvas.height = Math.ceil(renderVp.height);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const img = await out.embedJpg(jpgBytes);
-    const outPage = out.addPage([baseVp.width, baseVp.height]);
-    outPage.drawImage(img, {
-      x: 0,
-      y: 0,
-      width: baseVp.width,
-      height: baseVp.height,
-    });
+      await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+      const jpgBytes = await canvasToJpgBytes(canvas, quality);
+
+      const img = await out.embedJpg(jpgBytes);
+      const outPage = out.addPage([baseVp.width, baseVp.height]);
+      outPage.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      try { page.cleanup(); } catch (_) {}
+    }
   }
 
   return out.save();
 }
 
 /**
- * Aplica uma assinatura PNG transparente em uma página específica do PDF.
- * normX, normY são coordenadas normalizadas (0..1) a partir do topo-esquerdo da página;
- * normW é a largura relativa à largura da página (ex.: 0.28).
+ * Aplica uma assinatura PNG transparente em uma página específica do PDF,
+ * respeitando CropBox e rotação (0 / 90 / 180 / 270 graus).
  */
-export async function stampSignatureOnPdf(blob, pageNum, sigDataUrl, { normX = 0.62, normY = 0.80, normW = 0.30 } = {}) {
-  const { PDFDocument } = getPdfLib();
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const pdf = await PDFDocument.load(bytes, { ignoreEncryption: false });
-  const pages = pdf.getPages();
-  const page = pages[pageNum - 1];
+export async function stampSignatureOnPdf(blob, pageNum, sigDataUrl, { position = 'bottom-right', normW = 0.30 } = {}) {
+  const { PDFDocument, degrees } = getPdfLib();
+  let pdf;
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    pdf = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  } catch (err) {
+    throw new Error(translatePdfError(err, 'Não foi possível ler este PDF para assinar.'));
+  }
+
+  const page = pdf.getPages()[pageNum - 1];
   if (!page) throw new Error('Página inválida para assinar.');
 
   const pngBytes = dataUrlToBytes(sigDataUrl);
   const sigImg = await pdf.embedPng(pngBytes);
-  const { width: pW, height: pH } = page.getSize();
+  const box = page.getCropBox();
+  const rot = ((page.getRotation().angle % 360) + 360) % 360;
 
-  const drawW = pW * normW;
+  // Dimensões visuais percebidas pelo usuário
+  const visW = rot === 90 || rot === 270 ? box.height : box.width;
+  const visH = rot === 90 || rot === 270 ? box.width : box.height;
+
   const aspect = sigImg.height / sigImg.width;
-  const drawH = drawW * aspect;
+  let drawW = visW * normW;
+  let drawH = drawW * aspect;
+  const maxH = visH * 0.22;
+  if (drawH > maxH) {
+    drawH = maxH;
+    drawW = drawH / aspect;
+  }
 
-  // PDF usa origem (0,0) no canto inferior esquerdo
-  const x = Math.max(8, Math.min(pW - drawW - 8, normX * pW));
-  const y = Math.max(8, Math.min(pH - drawH - 8, pH - normY * pH - drawH));
+  const marginX = Math.max(18, visW * 0.06);
+  const marginY = Math.max(18, visH * 0.06);
+  let vx = visW - drawW - marginX;
+  if (position === 'bottom-left') vx = marginX;
+  else if (position === 'bottom-center') vx = (visW - drawW) / 2;
+  const vy = marginY; // distância do rodapé visual
 
-  page.drawImage(sigImg, { x, y, width: drawW, height: drawH });
+  // Converte coordenadas visuais (vx, vy) para o espaço não-rotacionado da página PDF
+  let x = box.x + vx;
+  let y = box.y + vy;
+  if (rot === 90) {
+    x = box.x + box.width - vy;
+    y = box.y + vx;
+  } else if (rot === 180) {
+    x = box.x + box.width - vx;
+    y = box.y + box.height - vy;
+  } else if (rot === 270) {
+    x = box.x + vy;
+    y = box.y + box.height - vx;
+  }
+
+  page.drawImage(sigImg, {
+    x,
+    y,
+    width: drawW,
+    height: drawH,
+    rotate: degrees(rot),
+  });
+
   return pdf.save();
 }
 

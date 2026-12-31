@@ -1,12 +1,12 @@
-const CACHE_NAME = 'pdf-free-v5';
+const CACHE_NAME = 'pdf-free-v6';
 const SHARED_CACHE = 'pdf-free-shared-v1';
 
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css?v=12',
+  '/styles.css?v=13',
   '/styles.css',
-  '/app.js?v=12',
+  '/app.js?v=13',
   '/app.js',
   '/pdf-tools.js',
   '/privacidade.html',
@@ -28,15 +28,21 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== CACHE_NAME && k !== SHARED_CACHE)
-            .map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== SHARED_CACHE)
+          .map((k) => caches.delete(k))
+      );
+      // Limpa entradas orfas do SHARED_CACHE
+      if (keys.includes(SHARED_CACHE)) {
+        const sc = await caches.open(SHARED_CACHE);
+        const reqs = await sc.keys();
+        await Promise.all(reqs.map((r) => sc.delete(r)));
+      }
+      await self.clients.claim();
+    })()
   );
 });
 
@@ -60,17 +66,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Navegacao: cada rota atualiza APENAS sua propria chave de cache (nunca sobrescreve /index.html com /privacidade.html)
   if (request.mode === 'navigate') {
+    const isRoot = url.pathname === '/' || url.pathname === '/index.html';
+    const cacheKey = isRoot ? '/index.html' : url.pathname;
     event.respondWith(
       fetch(request)
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));
           }
           return response;
         })
-        .catch(() => caches.match('/index.html').then((cached) => cached || caches.match('/')))
+        .catch(() =>
+          caches.match(cacheKey)
+            .then((cached) => cached || caches.match(request))
+            .then((cached) => cached || caches.match('/index.html'))
+        )
     );
     return;
   }

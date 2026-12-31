@@ -1,3 +1,15 @@
+// Polyfill minimo para Android System WebView < 119 (exigido pelo pdfjs-dist@6)
+if (typeof Promise.withResolvers !== 'function') {
+  Promise.withResolvers = function withResolvers() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+}
+
 import * as pdfjsLib from '/vendor/pdfjs/pdf.min.mjs';
 import {
   mergePdfs,
@@ -11,8 +23,10 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
 
 // ---------- Constants ----------
 const DB_NAME = 'pdf-free-db';
-const DB_VERSION = 1;
-const STORE_RECENTS = 'recents';
+const DB_VERSION = 2;
+const STORE_LEGACY_RECENTS = 'recents';
+const STORE_META = 'meta';
+const STORE_BLOBS = 'blobs';
 const MAX_RECENTS = 20;
 const SHARED_CACHE = 'pdf-free-shared-v1';
 const THEME_KEY = 'pdffree-theme';
@@ -25,14 +39,17 @@ const $ = (id) => document.getElementById(id);
 const els = {
   metaThemeColor: $('metaThemeColor'),
   fileInput: $('fileInput'),
+  compressInput: $('compressInput'),
   mergeInput: $('mergeInput'),
   splitInput: $('splitInput'),
   imagesInput: $('imagesInput'),
   homeView: $('homeView'),
   readerView: $('readerView'),
+  readerChromeTop: $('readerChromeTop'),
   dropZone: $('dropZone'),
   pickBtn: $('pickBtn'),
   homeThemeBtn: $('homeThemeBtn'),
+  homeThemeIcon: $('homeThemeIcon'),
   aboutBtn: $('aboutBtn'),
   installBanner: $('installBanner'),
   installTitle: $('installTitle'),
@@ -80,6 +97,7 @@ const els = {
   menuSplitBtn: $('menuSplitBtn'),
   menuCompressBtn: $('menuCompressBtn'),
   menuShareBtn: $('menuShareBtn'),
+  menuSaveBtn: $('menuSaveBtn'),
   readerMenuCloseBtn: $('readerMenuCloseBtn'),
   // bookmarks modal
   bookmarksModal: $('bookmarksModal'),
@@ -113,6 +131,10 @@ const els = {
   compLightBtn: $('compLightBtn'),
   compMediumBtn: $('compMediumBtn'),
   compCancelBtn: $('compCancelBtn'),
+  // confirm clear modal
+  confirmClearModal: $('confirmClearModal'),
+  confirmClearCancelBtn: $('confirmClearCancelBtn'),
+  confirmClearOkBtn: $('confirmClearOkBtn'),
   // standard modals
   jumpModal: $('jumpModal'),
   jumpForm: $('jumpForm'),
@@ -133,52 +155,121 @@ const els = {
   toast: $('toast'),
 };
 
+const ALL_DISMISSIBLE_MODALS = [
+  els.readerMenuModal,
+  els.bookmarksModal,
+  els.signModal,
+  els.listToolModal,
+  els.splitModal,
+  els.compressModal,
+  els.confirmClearModal,
+  els.jumpModal,
+  els.aboutModal,
+  els.iosModal,
+];
+
 // ---------- App State ----------
 const state = {
   db: null,
   currentDoc: null, // { id, name, size, totalPages, lastPage, bookmarks, blob }
   pdfDoc: null,
+  loadingTask: null,
   zoom: 1,
   baseWidth: 0,
   pageSlots: [],
   pageObserver: null,
   activePageObserver: null,
   currentPage: 1,
+  openEpoch: 0,
   renderEpoch: 0,
   deferredInstallPrompt: null,
   toastTimer: null,
   passwordResolver: null,
   pageSaveTimer: null,
+  pendingSavePayload: null,
   // search
-  pageTextCache: new Map(), // pageNum -> lowercase text
-  searchHits: [], // pageNum[]
+  pageTextCache: new Map(),
+  searchHits: [],
   searchIndex: -1,
   searchEpoch: 0,
+  searchDebounce: null,
   // tools
-  listToolMode: null, // 'merge' | 'images'
+  listToolMode: null,
   listToolFiles: [],
   splitTargetBlob: null,
   splitTargetName: null,
-  pendingHomeCompress: false,
+  openCompressAfterLoad: false,
   // signature pad
   sigHasInk: false,
   sigDrawing: false,
 };
 
+// ---------- Native Android Bridge ----------
+function isNativeAndroid() {
+  return Boolean(window.PdfFreeAndroid && typeof window.PdfFreeAndroid.takePendingPdf === 'function');
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Falha ao preparar arquivo.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 // ---------- Theme ----------
+function renderThemeIcon(dark) {
+  els.homeThemeIcon.replaceChildren();
+  const ns = 'http://www.w3.org/2000/svg';
+  if (dark) {
+    // Sun icon when dark mode is active
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '12');
+    c.setAttribute('cy', '12');
+    c.setAttribute('r', '4');
+    els.homeThemeIcon.appendChild(c);
+    const rays = [
+      [12, 2, 12, 4], [12, 20, 12, 22], [4.93, 4.93, 6.34, 6.34],
+      [17.66, 17.66, 19.07, 19.07], [2, 12, 4, 12], [20, 12, 22, 12],
+      [4.93, 19.07, 6.34, 17.66], [17.66, 6.34, 19.07, 4.93],
+    ];
+    for (const [x1, y1, x2, y2] of rays) {
+      const ln = document.createElementNS(ns, 'line');
+      ln.setAttribute('x1', String(x1));
+      ln.setAttribute('y1', String(y1));
+      ln.setAttribute('x2', String(x2));
+      ln.setAttribute('y2', String(y2));
+      els.homeThemeIcon.appendChild(ln);
+    }
+  } else {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z');
+    els.homeThemeIcon.appendChild(p);
+  }
+}
+
 function applyTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
   els.metaThemeColor.content = dark ? '#1A1A1E' : '#B93224';
+  els.homeThemeBtn.setAttribute('aria-pressed', String(dark));
+  els.homeThemeBtn.setAttribute('aria-label', dark ? 'Mudar para modo claro' : 'Mudar para modo noturno');
+  renderThemeIcon(dark);
   try {
     localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
   } catch (_) {}
+  if (isNativeAndroid() && typeof window.PdfFreeAndroid.setSystemBarStyle === 'function') {
+    try { window.PdfFreeAndroid.setSystemBarStyle(dark); } catch (_) {}
+  }
 }
 
 function initTheme() {
   let saved = null;
-  try {
-    saved = localStorage.getItem(THEME_KEY);
-  } catch (_) {}
+  try { saved = localStorage.getItem(THEME_KEY); } catch (_) {}
   const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
   applyTheme(dark);
 }
@@ -202,15 +293,74 @@ function setBusy(visible, message = 'Processando PDF…') {
   els.busyModal.hidden = !visible;
 }
 
-// ---------- IndexedDB (Local Recents + Bookmarks) ----------
+function updateReaderHeaderHeight() {
+  if (els.readerView.hidden) return;
+  const h = els.readerChromeTop.getBoundingClientRect().height;
+  if (h > 0) {
+    document.documentElement.style.setProperty('--reader-header-h', `${Math.ceil(h)}px`);
+  }
+}
+
+// ---------- Centralized Modal Closing (cleans retained blobs/state) ----------
+function closeModal(modal) {
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  if (modal === els.signModal) {
+    state.sigDrawing = false;
+    clearSignaturePad();
+  } else if (modal === els.listToolModal) {
+    state.listToolFiles = [];
+    state.listToolMode = null;
+    els.listToolItems.replaceChildren();
+  } else if (modal === els.splitModal) {
+    state.splitTargetBlob = null;
+    state.splitTargetName = null;
+  }
+}
+
+function closeTopModal() {
+  if (!els.passwordModal.hidden) {
+    cancelPasswordPrompt();
+    return true;
+  }
+  for (const modal of ALL_DISMISSIBLE_MODALS) {
+    if (!modal.hidden) {
+      closeModal(modal);
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- IndexedDB v2 (separated meta & blobs to prevent OOM) ----------
 function openDb() {
   if (state.db) return Promise.resolve(state.db);
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_RECENTS)) {
-        db.createObjectStore(STORE_RECENTS, { keyPath: 'id' });
+      const tx = req.transaction;
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+        db.createObjectStore(STORE_BLOBS, { keyPath: 'id' });
+      }
+      // Migra registros antigos da v1 sem perder favoritos nem blobs
+      if (event.oldVersion < 2 && db.objectStoreNames.contains(STORE_LEGACY_RECENTS)) {
+        const legacyStore = tx.objectStore(STORE_LEGACY_RECENTS);
+        const metaStore = tx.objectStore(STORE_META);
+        const blobStore = tx.objectStore(STORE_BLOBS);
+        const getAllReq = legacyStore.getAll();
+        getAllReq.onsuccess = () => {
+          for (const item of getAllReq.result || []) {
+            if (!item || !item.id) continue;
+            const { blob, ...meta } = item;
+            metaStore.put(meta);
+            if (blob) blobStore.put({ id: item.id, blob });
+          }
+          db.deleteObjectStore(STORE_LEGACY_RECENTS);
+        };
       }
     };
     req.onsuccess = () => {
@@ -221,11 +371,11 @@ function openDb() {
   });
 }
 
-async function listRecents() {
+async function listRecentsMeta() {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readonly');
-    const req = tx.objectStore(STORE_RECENTS).getAll();
+    const tx = db.transaction(STORE_META, 'readonly');
+    const req = tx.objectStore(STORE_META).getAll();
     req.onsuccess = () => {
       const items = (req.result || []).sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
       resolve(items);
@@ -234,36 +384,67 @@ async function listRecents() {
   });
 }
 
-async function getRecent(id) {
+async function getRecentMeta(id) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readonly');
-    const req = tx.objectStore(STORE_RECENTS).get(id);
+    const tx = db.transaction(STORE_META, 'readonly');
+    const req = tx.objectStore(STORE_META).get(id);
     req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function saveRecent(record) {
+async function getRecentBlob(id) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_BLOBS, 'readonly');
+    const req = tx.objectStore(STORE_BLOBS).get(id);
+    req.onsuccess = () => resolve(req.result ? req.result.blob : null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveRecentFull(meta, blob) {
   const db = await openDb();
   await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readwrite');
-    tx.objectStore(STORE_RECENTS).put(record);
+    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
+    tx.objectStore(STORE_META).put(meta);
+    if (blob) tx.objectStore(STORE_BLOBS).put({ id: meta.id, blob });
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
   await pruneRecents();
 }
 
+async function updateRecentMetaOnly(id, patch) {
+  const db = await openDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readwrite');
+    const store = tx.objectStore(STORE_META);
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      if (getReq.result) {
+        store.put({ ...getReq.result, ...patch });
+      }
+    };
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 async function pruneRecents() {
-  const items = await listRecents();
+  const items = await listRecentsMeta();
   if (items.length <= MAX_RECENTS) return;
   const db = await openDb();
   const toDelete = items.slice(MAX_RECENTS);
   await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readwrite');
-    const store = tx.objectStore(STORE_RECENTS);
-    for (const item of toDelete) store.delete(item.id);
+    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
+    const mStore = tx.objectStore(STORE_META);
+    const bStore = tx.objectStore(STORE_BLOBS);
+    for (const item of toDelete) {
+      mStore.delete(item.id);
+      bStore.delete(item.id);
+    }
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
@@ -272,8 +453,9 @@ async function pruneRecents() {
 async function removeRecent(id) {
   const db = await openDb();
   await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readwrite');
-    tx.objectStore(STORE_RECENTS).delete(id);
+    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
+    tx.objectStore(STORE_META).delete(id);
+    tx.objectStore(STORE_BLOBS).delete(id);
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
@@ -282,30 +464,49 @@ async function removeRecent(id) {
 async function clearAllRecents() {
   const db = await openDb();
   await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_RECENTS, 'readwrite');
-    tx.objectStore(STORE_RECENTS).clear();
+    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
+    tx.objectStore(STORE_META).clear();
+    tx.objectStore(STORE_BLOBS).clear();
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
 }
 
-function makeDocId(name, size) {
-  return `${sanitizeFileName(name)}__${size}`;
-}
-
+// ---------- Naming & ID Hashing ----------
 function sanitizeFileName(raw) {
   let clean = String(raw || 'documento.pdf');
-  try {
-    clean = decodeURIComponent(clean);
-  } catch (_) {}
+  try { clean = decodeURIComponent(clean); } catch (_) {}
   clean = clean.replace(/[\\/:*?"<>|]/g, '_').trim();
   if (!clean) clean = 'documento.pdf';
   if (!clean.toLowerCase().endsWith('.pdf')) clean += '.pdf';
   return clean;
 }
 
-function baseNameNoExt(name) {
-  return sanitizeFileName(name).replace(/\.pdf$/i, '');
+function appendSuffixOnce(name, suffix) {
+  const base = sanitizeFileName(name).replace(/\.pdf$/i, '');
+  const clean = base.replace(new RegExp(`${suffix}$`, 'i'), '');
+  return `${clean}${suffix}.pdf`;
+}
+
+async function makeDocId(name, blob) {
+  const safe = sanitizeFileName(name);
+  try {
+    if (window.crypto && window.crypto.subtle) {
+      // Hash rapido de amostra (inicio + meio + fim) + tamanho
+      const size = blob.size;
+      const head = await blob.slice(0, 65536).arrayBuffer();
+      const tail = size > 65536 ? await blob.slice(Math.max(0, size - 65536)).arrayBuffer() : new ArrayBuffer(0);
+      const combo = new Uint8Array(head.byteLength + tail.byteLength);
+      combo.set(new Uint8Array(head), 0);
+      combo.set(new Uint8Array(tail), head.byteLength);
+      const digest = await window.crypto.subtle.digest('SHA-256', combo);
+      const hex = Array.from(new Uint8Array(digest).slice(0, 8))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `${safe}__${size}__${hex}`;
+    }
+  } catch (_) {}
+  return `${safe}__${blob.size}`;
 }
 
 function formatBytes(bytes) {
@@ -318,7 +519,7 @@ function formatBytes(bytes) {
 async function renderRecents() {
   let items = [];
   try {
-    items = await listRecents();
+    items = await listRecentsMeta();
   } catch (_) {
     items = [];
   }
@@ -363,13 +564,19 @@ async function renderRecents() {
 
     meta.append(nameEl, subEl);
     openBtn.append(badge, meta);
-    openBtn.addEventListener('click', () => {
-      if (!item.blob) {
-        showToast('Arquivo não encontrado no aparelho.');
-        removeRecent(item.id).then(renderRecents);
-        return;
+    openBtn.addEventListener('click', async () => {
+      try {
+        const blob = await getRecentBlob(item.id);
+        if (!blob) {
+          showToast('Arquivo não encontrado no aparelho.');
+          await removeRecent(item.id);
+          await renderRecents();
+          return;
+        }
+        await openPdfBlob(blob, item.name, { existingId: item.id, startPage: item.lastPage || 1 });
+      } catch (_) {
+        showToast('Erro ao abrir este PDF recente.');
       }
-      openPdfBlob(item.blob, item.name, item.id, item.lastPage || 1);
     });
 
     const delBtn = document.createElement('button');
@@ -379,8 +586,12 @@ async function renderRecents() {
     delBtn.title = 'Remover';
     delBtn.textContent = '×';
     delBtn.addEventListener('click', async () => {
-      await removeRecent(item.id);
-      renderRecents();
+      try {
+        await removeRecent(item.id);
+        await renderRecents();
+      } catch (_) {
+        showToast('Erro ao remover item.');
+      }
     });
 
     li.append(openBtn, delBtn);
@@ -413,17 +624,48 @@ function askPassword(reason) {
   });
 }
 
+function cancelPasswordPrompt() {
+  els.passwordModal.hidden = true;
+  if (state.passwordResolver) {
+    const r = state.passwordResolver;
+    state.passwordResolver = null;
+    r(null);
+  }
+}
+
+function flushPendingPageSave() {
+  clearTimeout(state.pageSaveTimer);
+  state.pageSaveTimer = null;
+  const payload = state.pendingSavePayload;
+  state.pendingSavePayload = null;
+  if (payload) {
+    updateRecentMetaOnly(payload.id, {
+      lastPage: payload.lastPage,
+      bookmarks: payload.bookmarks,
+      lastOpenedAt: payload.lastOpenedAt,
+    }).catch(() => {});
+  }
+}
+
 function destroyCurrentPdf() {
+  flushPendingPageSave();
+  cancelPasswordPrompt();
   state.renderEpoch += 1;
   state.searchEpoch += 1;
+  clearTimeout(state.searchDebounce);
   state.pageTextCache.clear();
   state.searchHits = [];
   state.searchIndex = -1;
   els.searchBar.hidden = true;
   els.searchInput.value = '';
   els.searchCount.textContent = '0/0';
-  els.readerView.classList.remove('searching');
+  els.pagesContainer.style.transform = '';
+  els.pagesContainer.style.transformOrigin = '';
 
+  if (state.loadingTask) {
+    try { state.loadingTask.destroy(); } catch (_) {}
+    state.loadingTask = null;
+  }
   if (state.pageObserver) {
     state.pageObserver.disconnect();
     state.pageObserver = null;
@@ -449,30 +691,38 @@ function destroyCurrentPdf() {
   }
 }
 
-async function openPdfBlob(blob, rawName, existingId = null, startPage = 1) {
+async function openPdfBlob(blob, rawName, options = {}) {
+  const { existingId = null, startPage = 1, seedBookmarks = null, openCompress = false } = options;
+  const myEpoch = ++state.openEpoch;
   const name = sanitizeFileName(rawName);
+
   if (!(await looksLikePdf(blob, name))) {
-    showToast('Este arquivo não é um PDF.');
-    return;
+    if (myEpoch === state.openEpoch) showToast('Este arquivo não é um PDF.');
+    return false;
   }
+  if (myEpoch !== state.openEpoch) return false;
 
   destroyCurrentPdf();
 
-  const id = existingId || makeDocId(name, blob.size);
+  const id = existingId || (await makeDocId(name, blob));
+  if (myEpoch !== state.openEpoch) return false;
+
   let resumePage = startPage;
-  let bookmarks = [];
+  let bookmarks = Array.isArray(seedBookmarks) ? [...seedBookmarks] : [];
   try {
-    const prev = await getRecent(id);
+    const prev = await getRecentMeta(id);
     if (prev) {
-      if (!existingId && prev.lastPage) resumePage = prev.lastPage;
-      if (Array.isArray(prev.bookmarks)) bookmarks = prev.bookmarks;
+      if (!existingId && startPage === 1 && prev.lastPage) resumePage = prev.lastPage;
+      if (!seedBookmarks && Array.isArray(prev.bookmarks)) bookmarks = [...prev.bookmarks];
     }
   } catch (_) {}
+  if (myEpoch !== state.openEpoch) return false;
 
   state.currentDoc = { id, name, size: blob.size, blob, totalPages: 0, lastPage: resumePage, bookmarks };
   state.zoom = 1;
   state.currentPage = resumePage;
 
+  document.body.classList.add('in-reader');
   els.homeView.hidden = true;
   els.readerView.hidden = false;
   els.readerView.classList.remove('bars-hidden');
@@ -483,20 +733,27 @@ async function openPdfBlob(blob, rawName, existingId = null, startPage = 1) {
   els.pageIndicator.textContent = '…';
   els.zoomResetBtn.textContent = '100%';
   updateBookmarkUi();
+  updateReaderHeaderHeight();
 
   try {
     const buffer = await blob.arrayBuffer();
+    if (myEpoch !== state.openEpoch) return false;
+
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
       cMapUrl: '/vendor/pdfjs/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
       wasmUrl: '/vendor/pdfjs/wasm/',
-      isEvalSupported: false,
     });
+    state.loadingTask = loadingTask;
 
     loadingTask.onPassword = async (updatePassword, reason) => {
       const pw = await askPassword(reason);
+      if (myEpoch !== state.openEpoch) {
+        try { loadingTask.destroy(); } catch (_) {}
+        return;
+      }
       if (pw === null) {
         try { loadingTask.destroy(); } catch (_) {}
         closeReader();
@@ -506,33 +763,41 @@ async function openPdfBlob(blob, rawName, existingId = null, startPage = 1) {
     };
 
     const pdfDoc = await loadingTask.promise;
-    if (!state.currentDoc || state.currentDoc.id !== id) {
-      pdfDoc.destroy();
-      return;
+    if (myEpoch !== state.openEpoch) {
+      try { pdfDoc.destroy(); } catch (_) {}
+      return false;
     }
 
+    state.loadingTask = null;
     state.pdfDoc = pdfDoc;
     state.currentDoc.totalPages = pdfDoc.numPages;
     state.currentPage = Math.max(1, Math.min(resumePage, pdfDoc.numPages));
     state.currentDoc.lastPage = state.currentPage;
+    // Garante que favoritos herdados fiquem dentro do numero de paginas do novo PDF
+    state.currentDoc.bookmarks = state.currentDoc.bookmarks.filter((p) => p >= 1 && p <= pdfDoc.numPages);
 
     els.readerSub.textContent = `${pdfDoc.numPages} pág. · ${formatBytes(blob.size)}`;
     await buildPageSlots();
+    if (myEpoch !== state.openEpoch) return false;
+
     els.readerLoader.hidden = true;
     updatePageIndicator(state.currentPage);
     updateBookmarkUi();
+    updateReaderHeaderHeight();
 
     try {
-      await saveRecent({
-        id,
-        name,
-        size: blob.size,
-        totalPages: pdfDoc.numPages,
-        lastPage: state.currentPage,
-        bookmarks,
-        lastOpenedAt: Date.now(),
-        blob,
-      });
+      await saveRecentFull(
+        {
+          id,
+          name,
+          size: blob.size,
+          totalPages: pdfDoc.numPages,
+          lastPage: state.currentPage,
+          bookmarks: state.currentDoc.bookmarks,
+          lastOpenedAt: Date.now(),
+        },
+        blob
+      );
     } catch (_) {
       showToast('PDF aberto, mas sem espaço para salvar nos recentes.');
     }
@@ -541,16 +806,18 @@ async function openPdfBlob(blob, rawName, existingId = null, startPage = 1) {
       requestAnimationFrame(() => scrollToPage(state.currentPage, 'auto'));
     }
 
-    if (state.pendingHomeCompress) {
-      state.pendingHomeCompress = false;
+    if (openCompress) {
       els.compressModal.hidden = false;
     }
+    return true;
   } catch (err) {
-    state.pendingHomeCompress = false;
-    if (!state.currentDoc || els.readerView.hidden) return;
+    if (myEpoch !== state.openEpoch || !state.currentDoc || els.readerView.hidden) {
+      return false;
+    }
     console.error('Erro ao abrir PDF:', err);
     closeReader();
     showToast('Não foi possível abrir este PDF. O arquivo pode estar corrompido.');
+    return false;
   }
 }
 
@@ -641,8 +908,9 @@ function attachObservers(epoch) {
 
 async function renderPageSlot(slot, epoch) {
   if (slot.rendered || slot.renderTask || !state.pdfDoc || epoch !== state.renderEpoch) return;
+  let page = null;
   try {
-    const page = await state.pdfDoc.getPage(slot.pageNum);
+    page = await state.pdfDoc.getPage(slot.pageNum);
     if (epoch !== state.renderEpoch) return;
 
     const unscaled = page.getViewport({ scale: 1 });
@@ -680,6 +948,10 @@ async function renderPageSlot(slot, epoch) {
     if (err && err.name !== 'RenderingCancelledException') {
       console.error('Erro ao renderizar página', slot.pageNum, err);
     }
+  } finally {
+    if (page) {
+      try { page.cleanup(); } catch (_) {}
+    }
   }
 }
 
@@ -704,26 +976,29 @@ function updatePageIndicator(pageNum) {
 
 function scheduleSaveLastPage(pageNum) {
   if (!state.currentDoc) return;
+  const snapshot = {
+    id: state.currentDoc.id,
+    lastPage: pageNum,
+    bookmarks: [...(state.currentDoc.bookmarks || [])],
+    lastOpenedAt: Date.now(),
+  };
   state.currentDoc.lastPage = pageNum;
+  state.pendingSavePayload = snapshot;
   clearTimeout(state.pageSaveTimer);
-  state.pageSaveTimer = setTimeout(async () => {
-    try {
-      const rec = await getRecent(state.currentDoc.id);
-      if (rec) {
-        rec.lastPage = pageNum;
-        rec.bookmarks = state.currentDoc.bookmarks || [];
-        rec.lastOpenedAt = Date.now();
-        await saveRecent(rec);
-      }
-    } catch (_) {}
+  state.pageSaveTimer = setTimeout(() => {
+    flushPendingPageSave();
   }, 450);
 }
 
 function scrollToPage(pageNum, behavior = 'smooth') {
   const slot = state.pageSlots[pageNum - 1];
   if (!slot) return;
-  const offset = els.searchBar.hidden ? 60 : 114;
-  els.readerScroll.scrollTo({ top: Math.max(0, slot.el.offsetTop - offset), behavior });
+  const headerH = els.readerChromeTop.getBoundingClientRect().height || 60;
+  els.readerScroll.scrollTo({
+    top: Math.max(0, slot.el.offsetTop - headerH - 8),
+    left: state.zoom <= 1 ? 0 : els.readerScroll.scrollLeft,
+    behavior,
+  });
   state.currentPage = pageNum;
   updatePageIndicator(pageNum);
   updateBookmarkUi();
@@ -739,49 +1014,65 @@ function applyZoom(nextZoom, scrollTarget = null) {
   els.zoomResetBtn.textContent = `${Math.round(clamped * 100)}%`;
 
   const epoch = ++state.renderEpoch;
+  if (state.pageObserver) state.pageObserver.disconnect();
+  if (state.activePageObserver) state.activePageObserver.disconnect();
+
   const cssW = Math.round(state.baseWidth * state.zoom);
   for (const slot of state.pageSlots) {
     releasePageSlot(slot);
     slot.el.style.width = `${cssW}px`;
     slot.el.style.height = `${Math.round(cssW * slot.aspect)}px`;
   }
-  if (state.pageObserver) state.pageObserver.disconnect();
-  if (state.activePageObserver) state.activePageObserver.disconnect();
-  attachObservers(epoch);
-  requestAnimationFrame(() => {
-    if (scrollTarget) {
-      els.readerScroll.scrollTo({
-        left: Math.max(0, scrollTarget.scrollLeft),
-        top: Math.max(0, scrollTarget.scrollTop),
-        behavior: 'auto',
-      });
-    } else {
-      scrollToPage(keepPage, 'auto');
+
+  // Posiciona scroll ANTES de religar observers para evitar salto e pagina errada
+  if (scrollTarget) {
+    els.readerScroll.scrollTo({
+      left: Math.max(0, scrollTarget.scrollLeft),
+      top: Math.max(0, scrollTarget.scrollTop),
+      behavior: 'auto',
+    });
+  } else {
+    els.readerScroll.scrollLeft = 0;
+    const slot = state.pageSlots[keepPage - 1];
+    if (slot) {
+      const headerH = els.readerChromeTop.getBoundingClientRect().height || 60;
+      els.readerScroll.scrollTop = Math.max(0, slot.el.offsetTop - headerH - 8);
     }
-  });
+  }
+  attachObservers(epoch);
 }
 
 function closeReader() {
+  state.openEpoch += 1;
   destroyCurrentPdf();
   state.currentDoc = null;
+  document.body.classList.remove('in-reader');
   els.readerView.hidden = true;
   els.homeView.hidden = false;
-  [els.passwordModal, els.jumpModal, els.readerMenuModal, els.bookmarksModal, els.signModal, els.compressModal].forEach((m) => {
-    m.hidden = true;
-  });
+  for (const m of ALL_DISMISSIBLE_MODALS) {
+    closeModal(m);
+  }
   renderRecents();
 }
 
-// ---------- Search Inside PDF ----------
+// ---------- Search Inside PDF (accent-insensitive) ----------
+function normalizeForSearch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
 function toggleSearchBar(forceOpen = null) {
   const open = forceOpen === null ? els.searchBar.hidden : forceOpen;
   els.searchBar.hidden = !open;
-  els.readerView.classList.toggle('searching', open);
   els.readerView.classList.remove('bars-hidden');
+  updateReaderHeaderHeight();
   if (open) {
     setTimeout(() => els.searchInput.focus(), 40);
   } else {
     state.searchEpoch += 1;
+    clearTimeout(state.searchDebounce);
     state.searchHits = [];
     state.searchIndex = -1;
     els.searchCount.textContent = '0/0';
@@ -798,7 +1089,8 @@ function applySearchHighlightClasses() {
 
 async function runSearch(query) {
   const epoch = ++state.searchEpoch;
-  const q = String(query || '').trim().toLowerCase();
+  const raw = String(query || '').trim();
+  const q = normalizeForSearch(raw);
   state.searchHits = [];
   state.searchIndex = -1;
   applySearchHighlightClasses();
@@ -809,32 +1101,43 @@ async function runSearch(query) {
   }
 
   els.searchCount.textContent = '…';
-  const hits = [];
-  for (let i = 1; i <= state.pdfDoc.numPages; i++) {
-    if (epoch !== state.searchEpoch) return;
-    let text = state.pageTextCache.get(i);
-    if (text === undefined) {
-      const page = await state.pdfDoc.getPage(i);
-      const tc = await page.getTextContent();
-      text = tc.items.map((it) => it.str || '').join(' ').toLowerCase();
-      state.pageTextCache.set(i, text);
+  try {
+    const hits = [];
+    for (let i = 1; i <= state.pdfDoc.numPages; i++) {
+      if (epoch !== state.searchEpoch) return;
+      let text = state.pageTextCache.get(i);
+      if (text === undefined) {
+        const page = await state.pdfDoc.getPage(i);
+        try {
+          const tc = await page.getTextContent();
+          text = normalizeForSearch(tc.items.map((it) => it.str || '').join(' '));
+          state.pageTextCache.set(i, text);
+        } finally {
+          try { page.cleanup(); } catch (_) {}
+        }
+      }
+      if (text.includes(q)) hits.push(i);
     }
-    if (text.includes(q)) hits.push(i);
-  }
 
-  if (epoch !== state.searchEpoch) return;
-  state.searchHits = hits;
-  applySearchHighlightClasses();
+    if (epoch !== state.searchEpoch) return;
+    state.searchHits = hits;
+    applySearchHighlightClasses();
 
-  if (hits.length === 0) {
+    if (hits.length === 0) {
+      els.searchCount.textContent = '0/0';
+      showToast(`"${raw}" não encontrado neste PDF.`);
+      return;
+    }
+
+    state.searchIndex = 0;
+    els.searchCount.textContent = `1/${hits.length}`;
+    scrollToPage(hits[0]);
+  } catch (err) {
+    if (epoch !== state.searchEpoch) return;
+    console.error('Erro na busca:', err);
     els.searchCount.textContent = '0/0';
-    showToast(`"${query.trim()}" não encontrado neste PDF.`);
-    return;
+    showToast('Não foi possível buscar texto neste PDF.');
   }
-
-  state.searchIndex = 0;
-  els.searchCount.textContent = `1/${hits.length}`;
-  scrollToPage(hits[0]);
 }
 
 function stepSearch(delta) {
@@ -857,23 +1160,21 @@ async function toggleBookmarkCurrent() {
   if (!state.currentDoc) return;
   const list = Array.isArray(state.currentDoc.bookmarks) ? [...state.currentDoc.bookmarks] : [];
   const idx = list.indexOf(state.currentPage);
-  if (idx >= 0) {
-    list.splice(idx, 1);
-    showToast(`Página ${state.currentPage} removida dos favoritos.`);
-  } else {
+  const added = idx < 0;
+  if (added) {
     list.push(state.currentPage);
     list.sort((a, b) => a - b);
-    showToast(`Página ${state.currentPage} salva nos favoritos.`);
+  } else {
+    list.splice(idx, 1);
   }
   state.currentDoc.bookmarks = list;
   updateBookmarkUi();
   try {
-    const rec = await getRecent(state.currentDoc.id);
-    if (rec) {
-      rec.bookmarks = list;
-      await saveRecent(rec);
-    }
-  } catch (_) {}
+    await updateRecentMetaOnly(state.currentDoc.id, { bookmarks: list });
+    showToast(added ? `Página ${state.currentPage} salva nos favoritos.` : `Página ${state.currentPage} removida dos favoritos.`);
+  } catch (_) {
+    showToast('Não foi possível salvar o favorito.');
+  }
 }
 
 function openBookmarksModal() {
@@ -893,7 +1194,7 @@ function openBookmarksModal() {
       goBtn.className = 'bm-go';
       goBtn.textContent = `Página ${pg}`;
       goBtn.addEventListener('click', () => {
-        els.bookmarksModal.hidden = true;
+        closeModal(els.bookmarksModal);
         scrollToPage(pg);
       });
       const rmBtn = document.createElement('button');
@@ -902,12 +1203,13 @@ function openBookmarksModal() {
       rmBtn.textContent = '×';
       rmBtn.setAttribute('aria-label', `Remover favorito página ${pg}`);
       rmBtn.addEventListener('click', async () => {
+        if (!state.currentDoc) return;
         state.currentDoc.bookmarks = state.currentDoc.bookmarks.filter((p) => p !== pg);
         updateBookmarkUi();
-        const rec = await getRecent(state.currentDoc.id);
-        if (rec) {
-          rec.bookmarks = state.currentDoc.bookmarks;
-          await saveRecent(rec);
+        try {
+          await updateRecentMetaOnly(state.currentDoc.id, { bookmarks: state.currentDoc.bookmarks });
+        } catch (_) {
+          showToast('Erro ao remover favorito.');
         }
         openBookmarksModal();
       });
@@ -926,6 +1228,7 @@ function setupSignaturePad() {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = '#111827';
+  ctx.fillStyle = '#111827';
 
   function getPos(e) {
     const rect = canvas.getBoundingClientRect();
@@ -937,9 +1240,8 @@ function setupSignaturePad() {
 
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     state.sigDrawing = true;
-    state.sigHasInk = true;
     const p = getPos(e);
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
@@ -951,6 +1253,7 @@ function setupSignaturePad() {
     const p = getPos(e);
     ctx.lineTo(p.x, p.y);
     ctx.stroke();
+    state.sigHasInk = true;
   });
 
   ['pointerup', 'pointercancel'].forEach((evt) => {
@@ -964,6 +1267,7 @@ function clearSignaturePad() {
   const ctx = els.sigCanvas.getContext('2d');
   ctx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
   state.sigHasInk = false;
+  state.sigDrawing = false;
 }
 
 function openSignatureModal() {
@@ -978,37 +1282,35 @@ async function applySignature() {
     showToast('Desenhe sua assinatura primeiro.');
     return;
   }
-  const pos = els.sigPosSelect.value;
-  const coords =
-    pos === 'bottom-left'
-      ? { normX: 0.08, normY: 0.80, normW: 0.30 }
-      : pos === 'bottom-center'
-      ? { normX: 0.35, normY: 0.80, normW: 0.30 }
-      : { normX: 0.62, normY: 0.80, normW: 0.30 };
-
+  const position = els.sigPosSelect.value;
   const sigDataUrl = els.sigCanvas.toDataURL('image/png');
-  els.signModal.hidden = true;
+  const origBlob = state.currentDoc.blob;
+  const origName = state.currentDoc.name;
+  const origPage = state.currentPage;
+  const origBookmarks = [...(state.currentDoc.bookmarks || [])];
+
+  closeModal(els.signModal);
   setBusy(true, 'Aplicando assinatura no PDF…');
   try {
-    const signedBytes = await stampSignatureOnPdf(
-      state.currentDoc.blob,
-      state.currentPage,
-      sigDataUrl,
-      coords
-    );
+    const signedBytes = await stampSignatureOnPdf(origBlob, origPage, sigDataUrl, { position, normW: 0.30 });
     const signedBlob = new Blob([signedBytes], { type: 'application/pdf' });
-    const newName = `${baseNameNoExt(state.currentDoc.name)}_assinado.pdf`;
+    const newName = appendSuffixOnce(origName, '_assinado');
     setBusy(false);
-    await openPdfBlob(signedBlob, newName, null, state.currentPage);
-    showToast('PDF assinado! Use Compartilhar para salvar/enviar.');
+    const opened = await openPdfBlob(signedBlob, newName, {
+      startPage: origPage,
+      seedBookmarks: origBookmarks,
+    });
+    if (opened) {
+      showToast('PDF assinado! Abra o menu ⋮ para Compartilhar ou Salvar.');
+    }
   } catch (err) {
     setBusy(false);
     console.error(err);
-    showToast('Não foi possível assinar este PDF (pode estar protegido).');
+    showToast(err.message || 'Não foi possível assinar este PDF.');
   }
 }
 
-// ---------- Home PDF Tools (Merge, Split, Images, Compress) ----------
+// ---------- Home PDF Tools ----------
 function openListTool(mode, files) {
   state.listToolMode = mode;
   state.listToolFiles = Array.from(files || []);
@@ -1036,6 +1338,7 @@ function renderListTool() {
     up.type = 'button';
     up.className = 'icon-btn small';
     up.textContent = '↑';
+    up.setAttribute('aria-label', `Mover ${file.name} para cima`);
     up.disabled = idx === 0;
     up.addEventListener('click', () => {
       const tmp = state.listToolFiles[idx - 1];
@@ -1048,6 +1351,7 @@ function renderListTool() {
     down.type = 'button';
     down.className = 'icon-btn small';
     down.textContent = '↓';
+    down.setAttribute('aria-label', `Mover ${file.name} para baixo`);
     down.disabled = idx === state.listToolFiles.length - 1;
     down.addEventListener('click', () => {
       const tmp = state.listToolFiles[idx + 1];
@@ -1060,6 +1364,7 @@ function renderListTool() {
     rm.type = 'button';
     rm.className = 'icon-btn small';
     rm.textContent = '×';
+    rm.setAttribute('aria-label', `Remover ${file.name}`);
     rm.addEventListener('click', () => {
       state.listToolFiles.splice(idx, 1);
       renderListTool();
@@ -1075,30 +1380,35 @@ function renderListTool() {
 
 async function runListTool() {
   const isMerge = state.listToolMode === 'merge';
-  els.listToolModal.hidden = true;
+  const files = [...state.listToolFiles];
+  closeModal(els.listToolModal);
   setBusy(true, isMerge ? 'Juntando PDFs…' : 'Convertendo fotos em PDF…');
   try {
-    const outBytes = isMerge
-      ? await mergePdfs(state.listToolFiles)
-      : await imagesToPdf(state.listToolFiles);
+    const outBytes = isMerge ? await mergePdfs(files) : await imagesToPdf(files);
     const blob = new Blob([outBytes], { type: 'application/pdf' });
     const outName = isMerge ? `PDF_Unido_${Date.now()}.pdf` : `Fotos_${Date.now()}.pdf`;
     setBusy(false);
-    await openPdfBlob(blob, outName);
-    showToast(`${isMerge ? 'PDFs unidos' : 'Fotos convertidas'} (${formatBytes(blob.size)})!`);
+    const opened = await openPdfBlob(blob, outName);
+    if (opened) {
+      showToast(`${isMerge ? 'PDFs unidos' : 'Fotos convertidas'} (${formatBytes(blob.size)})!`);
+    }
   } catch (err) {
     setBusy(false);
     showToast(err.message || 'Falha ao gerar o PDF.');
   }
 }
 
-function openSplitModal(blob, name, totalPages = null) {
+async function openSplitModal(blob, name, totalPages = null) {
+  if (!(await looksLikePdf(blob, name))) {
+    showToast('Este arquivo não é um PDF.');
+    return;
+  }
   state.splitTargetBlob = blob;
   state.splitTargetName = name;
   els.splitDesc.textContent = totalPages
     ? `Este PDF tem ${totalPages} páginas. Informe quais extrair (ex.: 1-${Math.min(2, totalPages)}, ${totalPages}).`
     : 'Informe as páginas ou intervalos (ex.: 1-3, 5).';
-  els.splitInputRange.value = totalPages && totalPages >= 2 ? `1-2` : '1';
+  els.splitInputRange.value = totalPages && totalPages >= 2 ? '1-2' : '1';
   els.splitModal.hidden = false;
   setTimeout(() => els.splitInputRange.select(), 40);
 }
@@ -1107,6 +1417,9 @@ async function runCompress(quality, scale) {
   if (!state.pdfDoc || !state.currentDoc) return;
   els.compressModal.hidden = true;
   const origSize = state.currentDoc.size;
+  const origName = state.currentDoc.name;
+  const origPage = state.currentPage;
+  const origBookmarks = [...(state.currentDoc.bookmarks || [])];
   setBusy(true, 'Comprimindo páginas…');
   try {
     const bytes = await compressPdfFromDoc(state.pdfDoc, {
@@ -1117,15 +1430,20 @@ async function runCompress(quality, scale) {
       },
     });
     const newBlob = new Blob([bytes], { type: 'application/pdf' });
-    const newName = `${baseNameNoExt(state.currentDoc.name)}_comprimido.pdf`;
+    const newName = appendSuffixOnce(origName, '_comprimido');
     setBusy(false);
-    await openPdfBlob(newBlob, newName);
-    const pct = origSize > 0 ? Math.round((1 - newBlob.size / origSize) * 100) : 0;
-    const msg =
-      pct > 0
-        ? `Comprimido: ${formatBytes(origSize)} → ${formatBytes(newBlob.size)} (-${pct}%)`
-        : `Gerado: ${formatBytes(newBlob.size)} (este PDF já era bem leve)`;
-    showToast(msg, 4600);
+    const opened = await openPdfBlob(newBlob, newName, {
+      startPage: origPage,
+      seedBookmarks: origBookmarks,
+    });
+    if (opened) {
+      const pct = origSize > 0 ? Math.round((1 - newBlob.size / origSize) * 100) : 0;
+      const msg =
+        pct > 0
+          ? `Comprimido: ${formatBytes(origSize)} → ${formatBytes(newBlob.size)} (-${pct}%)`
+          : `Gerado: ${formatBytes(newBlob.size)} (este PDF já era bem leve)`;
+      showToast(msg, 4600);
+    }
   } catch (err) {
     setBusy(false);
     console.error(err);
@@ -1133,10 +1451,24 @@ async function runCompress(quality, scale) {
   }
 }
 
-// ---------- Share / Download ----------
+// ---------- Share / Save (Native Android FileProvider + MediaStore + Web fallback) ----------
 async function shareCurrentPdf() {
   if (!state.currentDoc || !state.currentDoc.blob) return;
   const { name, blob } = state.currentDoc;
+
+  if (isNativeAndroid() && typeof window.PdfFreeAndroid.sharePdfBase64 === 'function') {
+    setBusy(true, 'Abrindo menu de compartilhamento…');
+    try {
+      const b64 = await blobToBase64(blob);
+      window.PdfFreeAndroid.sharePdfBase64(name, b64);
+    } catch (err) {
+      showToast(err.message || 'Não foi possível compartilhar este PDF.');
+    } finally {
+      setBusy(false);
+    }
+    return;
+  }
+
   try {
     const file = new File([blob], name, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1146,6 +1478,26 @@ async function shareCurrentPdf() {
   } catch (err) {
     if (err && err.name === 'AbortError') return;
   }
+  await saveCurrentPdf();
+}
+
+async function saveCurrentPdf() {
+  if (!state.currentDoc || !state.currentDoc.blob) return;
+  const { name, blob } = state.currentDoc;
+
+  if (isNativeAndroid() && typeof window.PdfFreeAndroid.savePdfToDownloads === 'function') {
+    setBusy(true, 'Salvando em Downloads…');
+    try {
+      const b64 = await blobToBase64(blob);
+      window.PdfFreeAndroid.savePdfToDownloads(name, b64);
+    } catch (err) {
+      showToast(err.message || 'Não foi possível salvar este PDF.');
+    } finally {
+      setBusy(false);
+    }
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1153,11 +1505,11 @@ async function shareCurrentPdf() {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  setTimeout(() => URL.revokeObjectURL(url), 20000);
   showToast('PDF baixado no aparelho.');
 }
 
-// ---------- Shared Target Handler (Android Chrome) ----------
+// ---------- Shared Target Handler (Android Chrome PWA) ----------
 async function checkIncomingSharedPdf() {
   const params = new URLSearchParams(window.location.search);
   if (params.get('shareError')) {
@@ -1168,6 +1520,11 @@ async function checkIncomingSharedPdf() {
   const key = params.get('shared');
   if (!key) return;
   history.replaceState(null, '', '/');
+
+  if (!key.startsWith('/__shared__/')) {
+    showToast('Arquivo compartilhado inválido.');
+    return;
+  }
 
   try {
     const cache = await caches.open(SHARED_CACHE);
@@ -1187,11 +1544,7 @@ async function checkIncomingSharedPdf() {
   }
 }
 
-// ---------- Native Android Bridge (Capacitor APK) ----------
-function isNativeAndroid() {
-  return Boolean(window.PdfFreeAndroid && typeof window.PdfFreeAndroid.takePendingPdf === 'function');
-}
-
+// ---------- Native Android Incoming PDF ----------
 async function checkIncomingAndroidPdf() {
   if (!isNativeAndroid()) return;
   try {
@@ -1275,16 +1628,16 @@ function registerServiceWorker() {
     });
 }
 
-// ---------- Pinch Zoom (smooth CSS scale during gesture, single crisp re-render on release) ----------
+// ---------- Pinch Zoom (FIXED: no double-counted scroll + zero jump) ----------
 function setupPinchZoom() {
   let active = false;
   let startDist = 0;
   let startZoom = 1;
   let pendingZoom = 1;
-  let startScrollLeft = 0;
-  let startScrollTop = 0;
   let originX = 0;
   let originY = 0;
+  let midRelX = 0;
+  let midRelY = 0;
 
   function clampZoom(z) {
     return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
@@ -1312,14 +1665,18 @@ function setupPinchZoom() {
         startDist = d;
         startZoom = state.zoom;
         pendingZoom = state.zoom;
-        startScrollLeft = els.readerScroll.scrollLeft;
-        startScrollTop = els.readerScroll.scrollTop;
 
-        const rect = els.pagesContainer.getBoundingClientRect();
+        const containerRect = els.pagesContainer.getBoundingClientRect();
+        const scrollRect = els.readerScroll.getBoundingClientRect();
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        originX = Math.max(0, midX - rect.left);
-        originY = Math.max(0, midY - rect.top);
+
+        // originX/Y em coordenadas internas do container (ja incluem o scroll atual)
+        originX = Math.max(0, midX - containerRect.left);
+        originY = Math.max(0, midY - containerRect.top);
+        // midRelX/Y = posicao do dedo dentro da janela visivel do readerScroll
+        midRelX = midX - scrollRect.left;
+        midRelY = midY - scrollRect.top;
         els.pagesContainer.style.transformOrigin = `${originX}px ${originY}px`;
       } else if (e.touches.length < 2 && active) {
         finishPinch();
@@ -1334,9 +1691,7 @@ function setupPinchZoom() {
       if (!active || e.touches.length !== 2 || startDist < 12) return;
       e.preventDefault();
       const dist = twoFingerDist(e.touches);
-      // Sensibilidade suave e natural (evita salto brusco para 300%)
-      const rawRatio = dist / startDist;
-      const dampedRatio = Math.pow(rawRatio, 0.9);
+      const dampedRatio = Math.pow(dist / startDist, 0.9);
       pendingZoom = clampZoom(startZoom * dampedRatio);
       const cssScale = pendingZoom / startZoom;
       els.pagesContainer.style.transform = `scale(${cssScale})`;
@@ -1355,8 +1710,9 @@ function setupPinchZoom() {
 
     if (Math.abs(finalZoom - prevZoom) >= 0.03) {
       const ratio = finalZoom / prevZoom;
-      const targetLeft = Math.max(0, (startScrollLeft + originX) * ratio - originX);
-      const targetTop = Math.max(0, (startScrollTop + originY) * ratio - originY);
+      // formula correta sem somar scrollLeft/scrollTop duas vezes
+      const targetLeft = Math.max(0, originX * ratio - midRelX);
+      const targetTop = Math.max(0, originY * ratio - midRelY);
       applyZoom(finalZoom, { scrollLeft: targetLeft, scrollTop: targetTop });
     } else {
       els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -1381,7 +1737,14 @@ function wireEvents() {
     if (file) await openPdfBlob(file, file.name);
   });
 
-  // Home tool buttons
+  // Dedicated compress input (never leaves stuck flag on cancel)
+  els.toolCompressBtn.addEventListener('click', () => els.compressInput.click());
+  els.compressInput.addEventListener('change', async () => {
+    const file = els.compressInput.files && els.compressInput.files[0];
+    els.compressInput.value = '';
+    if (file) await openPdfBlob(file, file.name, { openCompress: true });
+  });
+
   els.toolMergeBtn.addEventListener('click', () => {
     state.listToolMode = 'merge';
     state.listToolFiles = [];
@@ -1400,10 +1763,10 @@ function wireEvents() {
   });
 
   els.toolSplitBtn.addEventListener('click', () => els.splitInput.click());
-  els.splitInput.addEventListener('change', () => {
+  els.splitInput.addEventListener('change', async () => {
     const file = els.splitInput.files && els.splitInput.files[0];
     els.splitInput.value = '';
-    if (file) openSplitModal(file, file.name);
+    if (file) await openSplitModal(file, file.name);
   });
 
   els.toolImagesBtn.addEventListener('click', () => {
@@ -1421,11 +1784,6 @@ function wireEvents() {
     } else {
       openListTool('images', files);
     }
-  });
-
-  els.toolCompressBtn.addEventListener('click', () => {
-    state.pendingHomeCompress = true;
-    els.fileInput.click();
   });
 
   // Desktop drag and drop
@@ -1448,8 +1806,8 @@ function wireEvents() {
 
   els.homeThemeBtn.addEventListener('click', toggleTheme);
   els.aboutBtn.addEventListener('click', () => { els.aboutModal.hidden = false; });
-  els.aboutCloseBtn.addEventListener('click', () => { els.aboutModal.hidden = true; });
-  els.iosCloseBtn.addEventListener('click', () => { els.iosModal.hidden = true; });
+  els.aboutCloseBtn.addEventListener('click', () => closeModal(els.aboutModal));
+  els.iosCloseBtn.addEventListener('click', () => closeModal(els.iosModal));
 
   els.installBtn.addEventListener('click', async () => {
     if (isIos()) {
@@ -1458,14 +1816,25 @@ function wireEvents() {
     }
     if (!state.deferredInstallPrompt) return;
     state.deferredInstallPrompt.prompt();
-    await state.deferredInstallPrompt.userChoice;
+    const choice = await state.deferredInstallPrompt.userChoice;
     state.deferredInstallPrompt = null;
+    if (choice && choice.outcome !== 'accepted') {
+      els.installBanner.hidden = true;
+    }
   });
 
-  els.clearRecentsBtn.addEventListener('click', async () => {
-    await clearAllRecents();
-    renderRecents();
-    showToast('Histórico limpo.');
+  // Clear recents with confirmation modal
+  els.clearRecentsBtn.addEventListener('click', () => { els.confirmClearModal.hidden = false; });
+  els.confirmClearCancelBtn.addEventListener('click', () => closeModal(els.confirmClearModal));
+  els.confirmClearOkBtn.addEventListener('click', async () => {
+    closeModal(els.confirmClearModal);
+    try {
+      await clearAllRecents();
+      await renderRecents();
+      showToast('Histórico limpo.');
+    } catch (_) {
+      showToast('Erro ao limpar histórico.');
+    }
   });
 
   // Reader header controls
@@ -1474,14 +1843,14 @@ function wireEvents() {
   els.searchCloseBtn.addEventListener('click', () => toggleSearchBar(false));
   els.searchPrevBtn.addEventListener('click', () => stepSearch(-1));
   els.searchNextBtn.addEventListener('click', () => stepSearch(1));
-  let searchDebounce = null;
   els.searchInput.addEventListener('input', () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => runSearch(els.searchInput.value), 250);
+    clearTimeout(state.searchDebounce);
+    state.searchDebounce = setTimeout(() => runSearch(els.searchInput.value), 250);
   });
   els.searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
+      clearTimeout(state.searchDebounce);
       if (state.searchHits.length > 0) stepSearch(1);
       else runSearch(els.searchInput.value);
     }
@@ -1492,21 +1861,25 @@ function wireEvents() {
     updateBookmarkUi();
     els.readerMenuModal.hidden = false;
   });
-  els.readerMenuCloseBtn.addEventListener('click', () => { els.readerMenuModal.hidden = true; });
-  els.menuThemeBtn.addEventListener('click', () => { toggleTheme(); els.readerMenuModal.hidden = true; });
-  els.menuBookmarksBtn.addEventListener('click', () => { els.readerMenuModal.hidden = true; openBookmarksModal(); });
-  els.menuSignBtn.addEventListener('click', () => { els.readerMenuModal.hidden = true; openSignatureModal(); });
-  els.menuSplitBtn.addEventListener('click', () => {
-    els.readerMenuModal.hidden = true;
-    if (state.currentDoc) openSplitModal(state.currentDoc.blob, state.currentDoc.name, state.currentDoc.totalPages);
+  els.readerMenuCloseBtn.addEventListener('click', () => closeModal(els.readerMenuModal));
+  els.menuThemeBtn.addEventListener('click', () => { toggleTheme(); closeModal(els.readerMenuModal); });
+  els.menuBookmarksBtn.addEventListener('click', () => { closeModal(els.readerMenuModal); openBookmarksModal(); });
+  els.menuSignBtn.addEventListener('click', () => { closeModal(els.readerMenuModal); openSignatureModal(); });
+  els.menuSplitBtn.addEventListener('click', async () => {
+    closeModal(els.readerMenuModal);
+    if (state.currentDoc) await openSplitModal(state.currentDoc.blob, state.currentDoc.name, state.currentDoc.totalPages);
   });
   els.menuCompressBtn.addEventListener('click', () => {
-    els.readerMenuModal.hidden = true;
+    closeModal(els.readerMenuModal);
     els.compressModal.hidden = false;
   });
   els.menuShareBtn.addEventListener('click', () => {
-    els.readerMenuModal.hidden = true;
+    closeModal(els.readerMenuModal);
     shareCurrentPdf();
+  });
+  els.menuSaveBtn.addEventListener('click', () => {
+    closeModal(els.readerMenuModal);
+    saveCurrentPdf();
   });
 
   // Bottom controls
@@ -1516,11 +1889,11 @@ function wireEvents() {
   els.zoomResetBtn.addEventListener('click', () => applyZoom(1));
 
   // Bookmarks modal
-  els.bmCloseBtn.addEventListener('click', () => { els.bookmarksModal.hidden = true; });
+  els.bmCloseBtn.addEventListener('click', () => closeModal(els.bookmarksModal));
 
   // Signature modal
   els.sigClearBtn.addEventListener('click', clearSignaturePad);
-  els.sigCancelBtn.addEventListener('click', () => { els.signModal.hidden = true; });
+  els.sigCancelBtn.addEventListener('click', () => closeModal(els.signModal));
   els.sigApplyBtn.addEventListener('click', applySignature);
 
   // List tool modal (Merge / Images)
@@ -1528,24 +1901,28 @@ function wireEvents() {
     if (state.listToolMode === 'merge') els.mergeInput.click();
     else els.imagesInput.click();
   });
-  els.listToolCancelBtn.addEventListener('click', () => { els.listToolModal.hidden = true; });
+  els.listToolCancelBtn.addEventListener('click', () => closeModal(els.listToolModal));
   els.listToolRunBtn.addEventListener('click', runListTool);
 
-  // Split modal
-  els.splitCancelBtn.addEventListener('click', () => { els.splitModal.hidden = true; });
+  // Split modal (only closes after successful extraction)
+  els.splitCancelBtn.addEventListener('click', () => closeModal(els.splitModal));
   els.splitForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.splitTargetBlob) return;
     const rangeStr = els.splitInputRange.value;
-    els.splitModal.hidden = true;
+    const targetBlob = state.splitTargetBlob;
+    const targetName = state.splitTargetName;
     setBusy(true, 'Extraindo páginas…');
     try {
-      const outBytes = await extractPages(state.splitTargetBlob, rangeStr);
+      const outBytes = await extractPages(targetBlob, rangeStr);
       const blob = new Blob([outBytes], { type: 'application/pdf' });
-      const newName = `${baseNameNoExt(state.splitTargetName || 'documento')}_extraido.pdf`;
+      const newName = appendSuffixOnce(targetName || 'documento.pdf', '_extraido');
       setBusy(false);
-      await openPdfBlob(blob, newName);
-      showToast('Páginas extraídas! Use Compartilhar para salvar/enviar.');
+      closeModal(els.splitModal);
+      const opened = await openPdfBlob(blob, newName);
+      if (opened) {
+        showToast('Páginas extraídas! Abra ⋮ para Compartilhar ou Salvar.');
+      }
     } catch (err) {
       setBusy(false);
       showToast(err.message || 'Não foi possível dividir este PDF.');
@@ -1555,21 +1932,32 @@ function wireEvents() {
   // Compress modal
   els.compLightBtn.addEventListener('click', () => runCompress(0.45, 1.15));
   els.compMediumBtn.addEventListener('click', () => runCompress(0.68, 1.45));
-  els.compCancelBtn.addEventListener('click', () => { els.compressModal.hidden = true; });
+  els.compCancelBtn.addEventListener('click', () => closeModal(els.compressModal));
 
-  // Toggle bars on simple tap inside reading area
+  // Single-tap toggle bars (tracks active pointers so pinch never hides bars)
+  const activePointers = new Set();
   let tapStart = null;
   els.readerScroll.addEventListener('pointerdown', (e) => {
-    tapStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+    activePointers.add(e.pointerId);
+    if (activePointers.size === 1) {
+      tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+    } else {
+      tapStart = null;
+    }
   });
   els.readerScroll.addEventListener('pointerup', (e) => {
-    if (!tapStart) return;
+    activePointers.delete(e.pointerId);
+    if (!tapStart || tapStart.id !== e.pointerId) return;
     const moved = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y);
     const dt = Date.now() - tapStart.t;
     tapStart = null;
-    if (moved < 10 && dt < 280) {
+    if (activePointers.size === 0 && moved < 10 && dt < 280) {
       els.readerView.classList.toggle('bars-hidden');
     }
+  });
+  els.readerScroll.addEventListener('pointercancel', (e) => {
+    activePointers.delete(e.pointerId);
+    tapStart = null;
   });
 
   // Jump to page modal
@@ -1581,7 +1969,7 @@ function wireEvents() {
     els.jumpModal.hidden = false;
     setTimeout(() => els.jumpInput.select(), 50);
   });
-  els.jumpCancelBtn.addEventListener('click', () => { els.jumpModal.hidden = true; });
+  els.jumpCancelBtn.addEventListener('click', () => closeModal(els.jumpModal));
   els.jumpForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const num = Number(els.jumpInput.value);
@@ -1589,19 +1977,12 @@ function wireEvents() {
       showToast(`Digite um número entre 1 e ${state.pdfDoc ? state.pdfDoc.numPages : 1}.`);
       return;
     }
-    els.jumpModal.hidden = true;
+    closeModal(els.jumpModal);
     scrollToPage(num);
   });
 
   // Password modal
-  els.pwCancelBtn.addEventListener('click', () => {
-    els.passwordModal.hidden = true;
-    if (state.passwordResolver) {
-      const r = state.passwordResolver;
-      state.passwordResolver = null;
-      r(null);
-    }
-  });
+  els.pwCancelBtn.addEventListener('click', cancelPasswordPrompt);
   els.passwordForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const val = els.pwInput.value;
@@ -1613,33 +1994,32 @@ function wireEvents() {
     }
   });
 
-  // Backdrop click closes non-blocking modals
-  [
-    els.jumpModal,
-    els.aboutModal,
-    els.iosModal,
-    els.readerMenuModal,
-    els.bookmarksModal,
-    els.signModal,
-    els.listToolModal,
-    els.splitModal,
-    els.compressModal,
-  ].forEach((modal) => {
+  // Backdrop click closes dismissible modals
+  for (const modal of ALL_DISMISSIBLE_MODALS) {
     modal.addEventListener('click', (e) => {
-      if (e.target === modal) modal.hidden = true;
+      if (e.target === modal) closeModal(modal);
     });
-  });
+  }
+
+  // Dynamic header height tracking
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => updateReaderHeaderHeight());
+    ro.observe(els.readerChromeTop);
+  }
 
   // Resize debounce
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     if (!state.pdfDoc || els.readerView.hidden) return;
+    updateReaderHeaderHeight();
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       const nextBase = computeBaseWidth();
       if (Math.abs(nextBase - state.baseWidth) > 24) {
         const keepPage = state.currentPage;
-        buildPageSlots().then(() => scrollToPage(keepPage, 'auto'));
+        buildPageSlots()
+          .then(() => scrollToPage(keepPage, 'auto'))
+          .catch((err) => console.error('Erro ao redimensionar:', err));
       }
     }, 200);
   });
@@ -1647,27 +2027,35 @@ function wireEvents() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      [
-        els.jumpModal,
-        els.aboutModal,
-        els.iosModal,
-        els.readerMenuModal,
-        els.bookmarksModal,
-        els.signModal,
-        els.listToolModal,
-        els.splitModal,
-        els.compressModal,
-      ].forEach((m) => {
-        if (!m.hidden) m.hidden = true;
-      });
+      if (closeTopModal()) return;
+      if (!els.searchBar.hidden) toggleSearchBar(false);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !els.readerView.hidden) {
       e.preventDefault();
       toggleSearchBar(true);
     }
   });
 
-  window.addEventListener('pdffree-incoming', () => {
-    checkIncomingAndroidPdf();
+  // Android hardware / gesture back button hook
+  window.__pdffreeHandleBack = () => {
+    if (closeTopModal()) return true;
+    if (!els.readerView.hidden) {
+      if (!els.searchBar.hidden) {
+        toggleSearchBar(false);
+        return true;
+      }
+      closeReader();
+      return true;
+    }
+    return false;
+  };
+
+  // Native Android bridge events
+  window.addEventListener('pdffree-incoming', () => { checkIncomingAndroidPdf(); });
+  window.addEventListener('pdffree-incoming-error', (e) => {
+    showToast((e && e.detail) || 'Não foi possível ler o PDF recebido.');
+  });
+  window.addEventListener('pdffree-native-toast', (e) => {
+    if (e && e.detail) showToast(String(e.detail));
   });
 
   setupPinchZoom();

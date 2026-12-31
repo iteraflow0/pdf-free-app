@@ -16,13 +16,14 @@
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css?v=12">
+  <link rel="stylesheet" href="/styles.css?v=13">
 
   <title>PDF Free — Leitor de PDF Offline</title>
 </head>
 <body>
   <!-- Hidden native file inputs -->
   <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+  <input id="compressInput" type="file" accept="application/pdf,.pdf" hidden>
   <input id="mergeInput" type="file" accept="application/pdf,.pdf" multiple hidden>
   <input id="splitInput" type="file" accept="application/pdf,.pdf" hidden>
   <input id="imagesInput" type="file" accept="image/*" multiple hidden>
@@ -33,13 +34,13 @@
       <div class="brand">
         <img src="/icons/icon.svg" alt="" width="34" height="34" class="brand-icon">
         <div>
-          <h1 class="brand-title">PDF Free <span class="ver-tag">v1.1</span></h1>
+          <h1 class="brand-title">PDF Free <span class="ver-tag">v1.2</span></h1>
           <p class="brand-sub">Offline · Sem anúncios · Privado</p>
         </div>
       </div>
       <div class="header-actions">
-        <button id="homeThemeBtn" class="icon-btn" type="button" aria-label="Alternar modo noturno" title="Modo noturno">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button id="homeThemeBtn" class="icon-btn" type="button" aria-label="Alternar modo noturno" aria-pressed="false" title="Modo noturno">
+          <svg id="homeThemeIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
           </svg>
         </button>
@@ -145,36 +146,38 @@
 
   <!-- READER VIEW -->
   <div id="readerView" class="view reader-view" hidden>
-    <header id="readerTopBar" class="reader-bar reader-top">
-      <button id="backBtn" class="icon-btn" type="button" aria-label="Voltar para início" title="Voltar">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M15 18l-6-6 6-6"/>
-        </svg>
-      </button>
-      <div class="reader-doc-info">
-        <h2 id="readerTitle" class="reader-title">Documento.pdf</h2>
-        <span id="readerSub" class="reader-sub">Carregando…</span>
-      </div>
-      <div class="header-actions compact-gap">
-        <button id="searchToggleBtn" class="icon-btn" type="button" aria-label="Buscar texto no PDF" title="Buscar">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <div id="readerChromeTop" class="reader-chrome-top">
+      <header id="readerTopBar" class="reader-bar reader-top">
+        <button id="backBtn" class="icon-btn" type="button" aria-label="Voltar para início" title="Voltar">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6"/>
+          </svg>
         </button>
-        <button id="bookmarkBtn" class="icon-btn" type="button" aria-label="Marcar página como favorita" title="Favoritar página">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-        </button>
-        <button id="readerMoreBtn" class="icon-btn" type="button" aria-label="Mais ferramentas" title="Assinar e ferramentas">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
-        </button>
-      </div>
-    </header>
+        <div class="reader-doc-info">
+          <h2 id="readerTitle" class="reader-title">Documento.pdf</h2>
+          <span id="readerSub" class="reader-sub">Carregando…</span>
+        </div>
+        <div class="header-actions compact-gap">
+          <button id="searchToggleBtn" class="icon-btn" type="button" aria-label="Buscar texto no PDF" title="Buscar">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button id="bookmarkBtn" class="icon-btn" type="button" aria-label="Marcar página como favorita" title="Favoritar página">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button id="readerMoreBtn" class="icon-btn" type="button" aria-label="Mais ferramentas" title="Assinar e ferramentas">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+          </button>
+        </div>
+      </header>
 
-    <!-- Search Bar (toggleable) -->
-    <div id="searchBar" class="search-bar" hidden>
-      <input id="searchInput" class="search-input" type="search" placeholder="Buscar texto no PDF…" aria-label="Texto para buscar">
-      <span id="searchCount" class="search-count">0/0</span>
-      <button id="searchPrevBtn" class="icon-btn small" type="button" aria-label="Ocorrência anterior" title="Anterior">▲</button>
-      <button id="searchNextBtn" class="icon-btn small" type="button" aria-label="Próxima ocorrência" title="Próxima">▼</button>
-      <button id="searchCloseBtn" class="icon-btn small" type="button" aria-label="Fechar busca" title="Fechar">×</button>
+      <!-- Search Bar (stacked below top bar in flex flow, zero overlap) -->
+      <div id="searchBar" class="search-bar" hidden>
+        <input id="searchInput" class="search-input" type="search" placeholder="Buscar texto no PDF…" aria-label="Texto para buscar">
+        <span id="searchCount" class="search-count">0/0</span>
+        <button id="searchPrevBtn" class="icon-btn small" type="button" aria-label="Ocorrência anterior" title="Anterior">▲</button>
+        <button id="searchNextBtn" class="icon-btn small" type="button" aria-label="Próxima ocorrência" title="Próxima">▼</button>
+        <button id="searchCloseBtn" class="icon-btn small" type="button" aria-label="Fechar busca" title="Fechar">×</button>
+      </div>
     </div>
 
     <div id="readerScroll" class="reader-scroll" tabindex="0">
@@ -211,7 +214,8 @@
         <button id="menuSignBtn" class="menu-item" type="button">Assinar página atual</button>
         <button id="menuSplitBtn" class="menu-item" type="button">Extrair / dividir páginas</button>
         <button id="menuCompressBtn" class="menu-item" type="button">Comprimir este PDF</button>
-        <button id="menuShareBtn" class="menu-item" type="button">Compartilhar / baixar PDF</button>
+        <button id="menuShareBtn" class="menu-item" type="button">Compartilhar PDF (WhatsApp / apps)</button>
+        <button id="menuSaveBtn" class="menu-item" type="button">Salvar em Downloads</button>
       </div>
       <div class="modal-actions">
         <button id="readerMenuCloseBtn" class="text-btn" type="button">Fechar</button>
@@ -237,7 +241,7 @@
       <h3 id="signTitle">Assinar página <span id="signPageNum">1</span></h3>
       <p class="modal-desc">Desenhe sua assinatura abaixo e escolha onde aplicá-la no PDF.</p>
       <div class="sig-pad-wrap">
-        <canvas id="sigCanvas" width="600" height="220"></canvas>
+        <canvas id="sigCanvas" width="600" height="220" aria-label="Área para desenhar sua assinatura"></canvas>
       </div>
       <div class="sig-options">
         <label class="modal-label" for="sigPosSelect">Posição na página</label>
@@ -275,7 +279,7 @@
   <div id="splitModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="splitTitle">
     <form id="splitForm" class="modal-card">
       <h3 id="splitTitle">Extrair páginas</h3>
-      <p id="splitDesc" class="modal-desc">Informe as páginas ou intervalos (ex.: 1-3, 5).</p>
+      <label class="modal-label" for="splitInputRange" id="splitDesc">Informe as páginas ou intervalos (ex.: 1-3, 5).</label>
       <input id="splitInputRange" class="modal-input" type="text" placeholder="Ex.: 1-2, 4" required>
       <div class="modal-actions">
         <button id="splitCancelBtn" class="text-btn" type="button">Cancelar</button>
@@ -288,7 +292,7 @@
   <div id="compressModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="compTitle">
     <div class="modal-card">
       <h3 id="compTitle">Comprimir PDF</h3>
-      <p id="compDesc" class="modal-desc">Escolha o nível de compressão. Ideal para enviar arquivos menores no WhatsApp.</p>
+      <p id="compDesc" class="modal-desc">Escolha o nível de compressão. As páginas são convertidas em imagem otimizada (links e texto selecionável são achatados).</p>
       <div class="menu-list">
         <button id="compLightBtn" class="menu-item" type="button">
           <strong>Leve (WhatsApp)</strong> — bem menor, texto legível
@@ -299,6 +303,18 @@
       </div>
       <div class="modal-actions">
         <button id="compCancelBtn" class="text-btn" type="button">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Confirm Clear Recents -->
+  <div id="confirmClearModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="clearTitle">
+    <div class="modal-card">
+      <h3 id="clearTitle">Limpar histórico?</h3>
+      <p class="modal-desc">Todos os PDFs recentes e favoritos salvos neste aparelho serão removidos da lista (os arquivos originais no WhatsApp/Arquivos não são apagados).</p>
+      <div class="modal-actions">
+        <button id="confirmClearCancelBtn" class="text-btn" type="button">Cancelar</button>
+        <button id="confirmClearOkBtn" class="primary-btn compact" type="button">Limpar tudo</button>
       </div>
     </div>
   </div>
@@ -357,13 +373,13 @@
   <!-- MODAL: About & Privacy -->
   <div id="aboutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
     <div class="modal-card">
-      <h3 id="aboutTitle">Sobre o PDF Free v1.1</h3>
+      <h3 id="aboutTitle">Sobre o PDF Free v1.2</h3>
       <p class="modal-desc">Leitor e utilitário de PDF gratuito, sem anúncios, sem login e 100% offline. Processamento local com PDF.js e pdf-lib (MIT).</p>
       <ul class="about-facts">
         <li><strong>Coleta de dados:</strong> nenhuma</li>
         <li><strong>Envio para servidores:</strong> nenhum</li>
-        <li><strong>Permissão de internet no APK:</strong> removida na v1.1</li>
-        <li><strong>OCR de foto pesquisável:</strong> previsto para v1.2 (mantém o APK leve)</li>
+        <li><strong>Backup em nuvem no Android:</strong> desativado</li>
+        <li><strong>Permissão de internet no APK:</strong> removida</li>
       </ul>
       <div class="modal-actions">
         <a href="/privacidade.html" class="text-btn">Ver política</a>
@@ -376,6 +392,6 @@
   <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
   <script src="/vendor/pdf-lib/pdf-lib.min.js"></script>
-  <script type="module" src="/app.js?v=12"></script>
+  <script type="module" src="/app.js?v=13"></script>
 </body>
 </html>
