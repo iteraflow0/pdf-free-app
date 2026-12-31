@@ -1,12 +1,12 @@
-const CACHE_NAME = 'pdf-free-v4';
+const CACHE_NAME = 'pdf-free-v5';
 const SHARED_CACHE = 'pdf-free-shared-v1';
 
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css?v=11',
+  '/styles.css?v=12',
   '/styles.css',
-  '/app.js?v=11',
+  '/app.js?v=12',
   '/app.js',
   '/pdf-tools.js',
   '/privacidade.html',

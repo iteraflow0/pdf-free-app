@@ -730,7 +730,7 @@ function scrollToPage(pageNum, behavior = 'smooth') {
   scheduleSaveLastPage(pageNum);
 }
 
-function applyZoom(nextZoom) {
+function applyZoom(nextZoom, scrollTarget = null) {
   if (!state.pdfDoc) return;
   const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoom * 100) / 100));
   if (clamped === state.zoom) return;
@@ -748,7 +748,17 @@ function applyZoom(nextZoom) {
   if (state.pageObserver) state.pageObserver.disconnect();
   if (state.activePageObserver) state.activePageObserver.disconnect();
   attachObservers(epoch);
-  requestAnimationFrame(() => scrollToPage(keepPage, 'auto'));
+  requestAnimationFrame(() => {
+    if (scrollTarget) {
+      els.readerScroll.scrollTo({
+        left: Math.max(0, scrollTarget.scrollLeft),
+        top: Math.max(0, scrollTarget.scrollTop),
+        behavior: 'auto',
+      });
+    } else {
+      scrollToPage(keepPage, 'auto');
+    }
+  });
 }
 
 function closeReader() {
@@ -1265,41 +1275,101 @@ function registerServiceWorker() {
     });
 }
 
-// ---------- Pinch Zoom ----------
+// ---------- Pinch Zoom (smooth CSS scale during gesture, single crisp re-render on release) ----------
 function setupPinchZoom() {
+  let active = false;
   let startDist = 0;
   let startZoom = 1;
-  let pinchTimer = null;
+  let pendingZoom = 1;
+  let startScrollLeft = 0;
+  let startScrollTop = 0;
+  let originX = 0;
+  let originY = 0;
+
+  function clampZoom(z) {
+    return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
+  }
+
+  function twoFingerDist(touches) {
+    return Math.hypot(
+      touches[0].clientX - touches[1].clientX,
+      touches[0].clientY - touches[1].clientY
+    );
+  }
+
+  function resetVisualTransform() {
+    els.pagesContainer.style.transform = '';
+    els.pagesContainer.style.transformOrigin = '';
+  }
+
   els.readerScroll.addEventListener(
     'touchstart',
     (e) => {
-      if (e.touches.length === 2) {
-        startDist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY
-        );
+      if (e.touches.length === 2 && state.pdfDoc) {
+        const d = twoFingerDist(e.touches);
+        if (d < 12) return;
+        active = true;
+        startDist = d;
         startZoom = state.zoom;
+        pendingZoom = state.zoom;
+        startScrollLeft = els.readerScroll.scrollLeft;
+        startScrollTop = els.readerScroll.scrollTop;
+
+        const rect = els.pagesContainer.getBoundingClientRect();
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        originX = Math.max(0, midX - rect.left);
+        originY = Math.max(0, midY - rect.top);
+        els.pagesContainer.style.transformOrigin = `${originX}px ${originY}px`;
+      } else if (e.touches.length < 2 && active) {
+        finishPinch();
       }
     },
     { passive: true }
   );
-  els.readerScroll.addEventListener('touchend', (e) => {
-    if (startDist && e.touches.length === 0) startDist = 0;
-  }, { passive: true });
+
   els.readerScroll.addEventListener(
     'touchmove',
     (e) => {
-      if (e.touches.length === 2 && startDist > 0) {
-        const dist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY
-        );
-        clearTimeout(pinchTimer);
-        pinchTimer = setTimeout(() => applyZoom(startZoom * (dist / startDist)), 120);
-      }
+      if (!active || e.touches.length !== 2 || startDist < 12) return;
+      e.preventDefault();
+      const dist = twoFingerDist(e.touches);
+      // Sensibilidade suave e natural (evita salto brusco para 300%)
+      const rawRatio = dist / startDist;
+      const dampedRatio = Math.pow(rawRatio, 0.9);
+      pendingZoom = clampZoom(startZoom * dampedRatio);
+      const cssScale = pendingZoom / startZoom;
+      els.pagesContainer.style.transform = `scale(${cssScale})`;
+      els.zoomResetBtn.textContent = `${Math.round(pendingZoom * 100)}%`;
     },
-    { passive: true }
+    { passive: false }
   );
+
+  function finishPinch() {
+    if (!active) return;
+    active = false;
+    startDist = 0;
+    const finalZoom = pendingZoom;
+    const prevZoom = startZoom;
+    resetVisualTransform();
+
+    if (Math.abs(finalZoom - prevZoom) >= 0.03) {
+      const ratio = finalZoom / prevZoom;
+      const targetLeft = Math.max(0, (startScrollLeft + originX) * ratio - originX);
+      const targetTop = Math.max(0, (startScrollTop + originY) * ratio - originY);
+      applyZoom(finalZoom, { scrollLeft: targetLeft, scrollTop: targetTop });
+    } else {
+      els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
+    }
+  }
+
+  els.readerScroll.addEventListener('touchend', (e) => {
+    if (active && e.touches.length < 2) finishPinch();
+  }, { passive: true });
+
+  els.readerScroll.addEventListener('touchcancel', () => {
+    if (active) finishPinch();
+  }, { passive: true });
 }
 
 // ---------- Wire Events ----------

@@ -913,7 +913,7 @@ html.dark .pdf-page-wrap canvas {
 }
 
 .sig-pad-wrap {
-  border: 2px dashed var(--border);
+  border: 1.5px solid var(--border);
   border-radius: 12px;
   background: #FFFFFF;
   overflow: hidden;
